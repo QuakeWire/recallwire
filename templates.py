@@ -1,0 +1,115 @@
+"""Shared HTML chrome: page shell, header, footer, and the standing
+republication notice. No JavaScript, no external assets — every page is
+fully self-contained so it renders identically on any static host.
+"""
+import html
+
+NOTICE = ("RecallWire republishes official US government recall data. "
+          "Always confirm details on the agency page before acting.")
+
+CSS = """
+:root{--ink:#1a2332;--mut:#5a6a7f;--line:#d8dee7;--bg:#f7f9fb;--card:#fff;
+--red:#b3261e;--org:#c2570a;--amb:#9a6b00;--grn:#1e7a34;--acc:#0b5394}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
+color:var(--ink);background:var(--bg);line-height:1.5}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+header.site{background:#3d1428;color:#fff;padding:14px 16px}
+header.site .wrap,main,footer.site .wrap{max-width:960px;margin:0 auto}
+header.site a{color:#fff}
+.brand{font-size:22px;font-weight:700}
+.tag{color:#eec9d8;font-size:13px}
+nav.main{margin-top:8px;font-size:14px}
+nav.main a{margin-right:16px;color:#f6e3ec}
+main{padding:16px}
+footer.site{border-top:1px solid var(--line);margin-top:32px;padding:16px;
+font-size:13px;color:var(--mut);background:#fff}
+h1{font-size:24px;margin:8px 0 12px}h2{font-size:18px;margin:24px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;
+padding:14px 16px;margin:12px 0}
+.notice{background:#fdf0f4;border:1px solid #d48aa5;border-radius:8px;
+padding:10px 14px;font-size:14px;margin:12px 0}
+table{border-collapse:collapse;width:100%;background:#fff}
+th,td{border:1px solid var(--line);padding:6px 9px;text-align:left;font-size:14px;vertical-align:top}
+th{background:#f6eef2;width:34%}
+table.list th{width:auto}
+.agency{display:inline-block;font-weight:700;font-size:12px;border-radius:4px;
+padding:1px 7px;background:#eef2f7;color:var(--ink);white-space:nowrap}
+.agency.FDA{background:#e3ecfd;color:#17457e}
+.agency.USDA-FSIS{background:#e8f3ea;color:var(--grn)}
+.agency.CPSC{background:#fdf3d7;color:var(--amb)}
+.agency.NHTSA{background:#fdeeda;color:var(--org)}
+.cls1{color:var(--red);font-weight:700}.cls2{color:var(--org);font-weight:700}
+.stats{display:flex;flex-wrap:wrap;gap:12px}
+.stat{background:#fff;border:1px solid var(--line);border-radius:8px;
+padding:10px 16px;min-width:150px}
+.stat .n{font-size:24px;font-weight:700}.stat .l{font-size:12px;color:var(--mut)}
+.small{font-size:13px;color:var(--mut)}
+ul.events{list-style:none;padding:0;margin:0}
+ul.events li{padding:7px 0;border-bottom:1px solid var(--line)}
+ul.events li:last-child{border-bottom:none}
+pre.codes{white-space:pre-wrap;word-break:break-word;background:#f6f8fa;
+border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:13px}
+a.official{display:inline-block;background:var(--acc);color:#fff;border-radius:6px;
+padding:8px 14px;font-weight:600}
+"""
+
+
+def esc(x):
+    return html.escape("" if x is None else str(x), quote=True)
+
+
+def agency_chip(agency):
+    cls = esc(str(agency or "").replace(" ", "-"))
+    return f'<span class="agency {cls}">{esc(agency)}</span>'
+
+
+def page(title, description, root, body, build_stamp):
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)}</title>
+<meta name="description" content="{esc(description)}">
+<style>{CSS}</style>
+</head>
+<body>
+<header class="site"><div class="wrap">
+<div class="brand"><a href="{root}index.html">RecallWire</a></div>
+<div class="tag">Every food, drug, product and vehicle recall in the US — from the official feeds, as the agencies announce them.</div>
+<nav class="main">
+<a href="{root}index.html">Home</a>
+<a href="{root}food/index.html">Food</a>
+<a href="{root}medicine/index.html">Medicine &amp; Devices</a>
+<a href="{root}vehicles/index.html">Vehicles</a>
+<a href="{root}products/index.html">Home &amp; Products</a>
+<a href="{root}pet-food/index.html">Pet Food</a>
+<a href="{root}brands/index.html">Brands</a>
+<a href="{root}states/index.html">States</a>
+<a href="{root}about/index.html">About &amp; sources</a>
+</nav>
+</div></header>
+<main>
+{body}
+</main>
+<footer class="site"><div class="wrap">
+<p>{esc(NOTICE)}</p>
+<p>Data: the <a href="https://www.fda.gov">U.S. Food and Drug Administration</a>,
+the <a href="https://www.fsis.usda.gov">USDA Food Safety and Inspection Service</a>,
+the <a href="https://www.cpsc.gov">U.S. Consumer Product Safety Commission</a> and the
+<a href="https://www.nhtsa.gov">National Highway Traffic Safety Administration</a>.
+This site is not affiliated with any agency. Figures and identifiers are
+reproduced exactly as the agencies published them; if a feed did not
+publish a figure, this site does not invent one. RecallWire gives no
+medical or legal advice; the remedy text on each page is the agency's own
+wording.</p>
+<p class="small">Page generated {esc(build_stamp)} UTC. Data refreshes automatically.</p>
+</div></footer>
+</body>
+</html>
+"""
+
+
+def notice_box():
+    return f'<div class="notice"><strong>{esc(NOTICE)}</strong></div>'

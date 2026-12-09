@@ -1,0 +1,634 @@
+"""Static site builder: renders data/store.json into dist/.
+
+Page types (Phase 1):
+  * Homepage dashboard            /
+  * Recall pages                  /recalls/<agency>-<number>/
+  * Category hubs                 /food/ /medicine/ /vehicles/ /products/ /pet-food/
+  * Brand pages + index           /brands/<firm>/, /brands/
+  * Vehicle pages + make hubs     /vehicles/<make>/<year>-<model>/, /vehicles/<make>/
+  * State pages + index           /states/<code>/, /states/
+  * Daily digest pages            /days/<YYYY-MM-DD>/ and /days/today/
+  * Weekly roundup pages          /weeks/<YYYY>-w<WW>/
+  * Archive index                 /archive/
+  * About & sources               /about/
+  * sitemap.xml (+ index if >45k URLs), robots.txt, 404.html
+
+Every figure on every page comes from the stored feed data. Fields a
+feed did not publish are omitted, never estimated. Internal links are
+relative so the site works from any domain (and straight off disk).
+"""
+import json
+import os
+import shutil
+import sys
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import templates as T  # noqa: E402
+import util  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STORE_PATH = os.path.join(HERE, "data", "store.json")
+CONFIG_PATH = os.path.join(HERE, "config.json")
+DIST = os.path.join(HERE, "dist")
+
+NOW = datetime.now(timezone.utc)
+STAMP = NOW.strftime("%Y-%m-%d %H:%M")
+TODAY = NOW.date()
+
+CATEGORIES = [
+    ("food", "Food", "food"),
+    ("medicine", "Medicine & Devices", "medicine"),
+    ("vehicles", "Vehicles", "vehicles"),
+    ("products", "Home & Products", "products"),
+    ("pet", "Pet Food", "pet-food"),
+]
+CAT_LABEL = {k: label for k, label, _ in CATEGORIES}
+CAT_PATH = {k: path for k, _, path in CATEGORIES}
+
+counts = defaultdict(int)
+sitemap = []  # (path, lastmod_iso, changefreq)
+
+
+# ---------- formatting helpers ----------
+
+def fmt_day(d):
+    return d.strftime("%A, %B %-d, %Y")
+
+
+def fmt_date(iso):
+    d = util.iso_to_date(iso)
+    return d.strftime("%B %-d, %Y") if d else "Date not published"
+
+
+def paras(text):
+    if not text:
+        return ""
+    chunks = [c.strip() for c in str(text).split("\n\n")]
+    out = []
+    for c in chunks:
+        if c:
+            out.append(f"<p>{T.esc(c)}</p>")
+    return "".join(out)
+
+
+# ---------- output helpers ----------
+
+def write(rel, content):
+    path = os.path.join(DIST, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(content)
+
+
+def emit(rel_dir, title, desc, body, kind, lastmod=None, freq="daily"):
+    depth = rel_dir.count("/")
+    root = "../" * depth
+    write(os.path.join(rel_dir, "index.html"),
+          T.page(title, desc, root, body, STAMP))
+    sitemap.append((rel_dir, lastmod or TODAY.isoformat(), freq))
+    counts[kind] += 1
+    return root
+
+
+def recall_path(r):
+    return f"recalls/{r['agency_key']}-{util.slugify(r['number'])}/"
+
+
+def recall_rows(records, root, limit=None, show_date=True):
+    items = []
+    for r in records[:limit]:
+        title = r["title"] or r["hazard"] or "Recall"
+        firm = f' — {T.esc(r["firm"])}' if r["firm"] else ""
+        date = f'{fmt_date(r["date"])} · ' if show_date and r["date"] else ""
+        items.append(
+            f'<li>{T.agency_chip(r["agency"])} '
+            f'<strong><a href="{root}{recall_path(r)}index.html">{T.esc(title)}</a></strong>'
+            f'{firm}<br><span class="small">{date}Recall {T.esc(r["number"])}'
+            f' · {T.esc(CAT_LABEL.get(r["category"], r["category"] or ""))}</span></li>')
+    if not items:
+        return '<ul class="events"><li>No recalls in our records yet.</li></ul>'
+    return '<ul class="events">' + "\n".join(items) + "</ul>"
+
+
+def stats_block(pairs):
+    cells = "".join(f'<div class="stat"><div class="n">{n}</div>'
+                    f'<div class="l">{T.esc(label)}</div></div>' for n, label in pairs)
+    return f'<div class="stats">{cells}</div>'
+
+
+# ---------- page builders ----------
+
+def build_home(recalls, by_cat, recent30):
+    latest = recalls[:25]
+    stats = stats_block(
+        [(f"{len(recalls):,}", "Recalls in our records"),
+         (f"{recent30:,}", "Announced in the last 30 days")]
+        + [(f"{len(by_cat[k]):,}", f"{label} recalls") for k, label, _ in CATEGORIES])
+    body = f"""
+<h1>Recalls today — {fmt_day(TODAY)}</h1>
+<p>Every US recall published by the FDA, the USDA Food Safety and
+Inspection Service, the CPSC and NHTSA, collected automatically from the
+agencies' own data feeds and republished exactly as announced.</p>
+{stats}
+<div class="card"><h2>Latest recalls</h2>
+{recall_rows(latest, "")}
+<p><a href="days/today/index.html">All recalls announced today →</a></p></div>
+"""
+    for key, label, path in CATEGORIES:
+        recs = by_cat[key]
+        if not recs:
+            continue
+        body += (f'<div class="card"><h2>Latest {T.esc(label)} recalls</h2>'
+                 f'{recall_rows(recs, "", limit=5)}'
+                 f'<p><a href="{path}/index.html">All {T.esc(label)} recalls →</a></p></div>')
+    body += T.notice_box()
+    emit("", "Recalls Today — food, drug, product and vehicle recalls | RecallWire",
+         "The latest US food, drug, medical device, product and vehicle recalls "
+         "from the FDA, USDA, CPSC and NHTSA, updated automatically from the "
+         "official feeds.", body, "home", freq="hourly")
+
+
+def build_recall_page(r, by_firm, by_triple):
+    path = recall_path(r)
+    root = "../../"
+    facts = [("Agency", T.esc(r["agency"])),
+             ("Recall number" if r["agency_key"] != "nhtsa" else "NHTSA campaign number",
+              T.esc(r["number"])),
+             ("Announced", fmt_date(r["date"]))]
+    if r.get("report_date") and r["report_date"] != r["date"]:
+        facts.append(("FDA enforcement report date", fmt_date(r["report_date"])))
+    if r["firm"]:
+        fk = util.firm_key(r["firm"])
+        firm_html = T.esc(r["firm"])
+        if fk and len(by_firm.get(fk, [])) > 1:
+            firm_html = (f'<a href="{root}brands/{fk}/index.html">{firm_html}</a> '
+                         f'<span class="small">({len(by_firm[fk])} recalls in our records)</span>')
+        facts.append(("Recalling firm", firm_html))
+    facts.append(("Category", T.esc(CAT_LABEL.get(r["category"], r["category"] or "—"))))
+    if r["hazard"]:
+        label = "Classification" if r["agency_key"] in ("fda", "fsis") else \
+            ("Component" if r["agency_key"] == "nhtsa" else "Hazard")
+        cls = ' class="cls1"' if r["hazard"].startswith("Class I") else \
+            (' class="cls2"' if r["hazard"].startswith("Class II") else "")
+        facts.append((label, f'<span{cls}>{T.esc(r["hazard"])}</span>'))
+    if r["status"]:
+        facts.append(("Status (as published)", T.esc(r["status"])))
+    if r.get("units"):
+        facts.append(("Potentially affected units (as published)", T.esc(r["units"])))
+    if r.get("mfr_number"):
+        facts.append(("Manufacturer's own campaign number", T.esc(r["mfr_number"])))
+    for flag in r.get("flags") or []:
+        facts.append(("NHTSA safety flag", f"<strong>{T.esc(flag)}</strong>"))
+    rows = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in facts)
+
+    body = f"""
+<h1>{T.esc(r['firm'] or r['agency'])} recall {T.esc(r['number'])}</h1>
+<p>{T.agency_chip(r['agency'])} <span class="small">{fmt_date(r['date'])} ·
+{T.esc(CAT_LABEL.get(r['category'], ''))}</span></p>
+{T.notice_box()}
+<div class="card"><table>{rows}</table></div>
+"""
+    if r["title"]:
+        body += f'<div class="card"><h2>What was recalled</h2><p>{T.esc(r["title"])}</p></div>'
+    if r["products"]:
+        items = []
+        for p in r["products"]:
+            chunk = ""
+            if p.get("name"):
+                chunk += f"<p><strong>{T.esc(p['name'])}</strong></p>"
+            if p.get("code_info"):
+                chunk += (f'<p class="small">Identifiers exactly as published by '
+                          f'{T.esc(r["agency"])}:</p>'
+                          f'<pre class="codes">{T.esc(p["code_info"])}</pre>')
+            if p.get("quantity"):
+                chunk += (f'<p class="small">Quantity as published: '
+                          f'{T.esc(p["quantity"])}</p>')
+            if chunk:
+                items.append(f"<li>{chunk}</li>")
+        if items:
+            body += ('<div class="card"><h2>Products and identifiers</h2>'
+                     '<ul class="events">' + "\n".join(items) + "</ul></div>")
+    if r["vehicles"]:
+        links = []
+        for v in r["vehicles"][:40]:
+            key = (str(v["year"]), (v["make"] or "").upper(), (v["model"] or "").upper())
+            if key in by_triple:
+                links.append(
+                    f'<li><a href="{root}vehicles/{util.slugify(v["make"])}/'
+                    f'{v["year"]}-{util.slugify(v["model"])}/index.html">'
+                    f'{T.esc(v["year"])} {T.esc(v["make"])} {T.esc(v["model"])}</a></li>')
+        if links:
+            more = (f'<p class="small">…and {len(r["vehicles"]) - 40} more vehicles; '
+                    f'see the official notice for the full list.</p>'
+                    if len(r["vehicles"]) > 40 else "")
+            body += ('<div class="card"><h2>Vehicles covered</h2><ul class="events">'
+                     + "\n".join(links) + "</ul>" + more + "</div>")
+    if r["distribution_text"] or r["states"]:
+        dist = ""
+        if r["distribution_text"]:
+            dist += f"<p>{T.esc(r['distribution_text'])}</p>"
+        if r["states"] == ["US"]:
+            dist += ('<p class="small">The notice states distribution was '
+                     'nationwide.</p>')
+        elif r["states"]:
+            links = ", ".join(
+                f'<a href="{root}states/{c.lower()}/index.html">{T.esc(util.STATES.get(c, c))}</a>'
+                for c in r["states"])
+            dist += f'<p class="small">State pages: {links}</p>'
+        body += f'<div class="card"><h2>Where it was distributed</h2>{dist}</div>'
+    if r["reason"]:
+        heading = "Why it was recalled" if r["agency_key"] != "nhtsa" else "The defect, as reported to NHTSA"
+        body += f'<div class="card"><h2>{heading}</h2>{paras(r["reason"])}</div>'
+    if r["consequence"]:
+        body += (f'<div class="card"><h2>Consequence, as reported</h2>'
+                 f'{paras(r["consequence"])}</div>')
+    remedy_body = paras(r["remedy"]) if r["remedy"] else (
+        f'<p>The {T.esc(r["agency"])} record for this recall does not include '
+        f'remedy text. See the official notice for what to do.</p>')
+    body += f"""
+<div class="card"><h2>What to do — the remedy published by {T.esc(r['agency'])}</h2>
+{remedy_body}
+<p><a class="official" href="{T.esc(r['url'])}" rel="noopener">Official notice at {T.esc(r['agency'])} →</a></p>
+<p class="small">Source: {T.esc(r['agency'])}. The text above is reproduced
+from the agency's record; RecallWire adds no advice of its own.</p></div>
+"""
+    fk = util.firm_key(r["firm"]) if r["firm"] else None
+    if fk and len(by_firm.get(fk, [])) > 1:
+        others = [o for o in by_firm[fk] if o["id"] != r["id"]][:6]
+        if others:
+            body += (f'<div class="card"><h2>Other recalls by {T.esc(r["firm"])}</h2>'
+                     f'{recall_rows(others, root)}</div>')
+    emit(path, f"{r['firm'] or r['agency']} recall {r['number']} — {r['hazard'] or r['title'] or 'recall details'}",
+         f"{r['agency']} recall {r['number']} by {r['firm'] or 'the agency'} "
+         f"announced {fmt_date(r['date'])}: products, identifiers, distribution "
+         f"and the agency's remedy, exactly as published.",
+         body, "recall_page", lastmod=r["date"], freq="monthly")
+
+
+def build_category(key, label, path, recs, recent30, extra=""):
+    stats = stats_block([(f"{len(recs):,}", f"{label} recalls in our records"),
+                         (f"{recent30:,}", "Announced in the last 30 days")])
+    body = f"""
+<h1>{T.esc(label)} recalls</h1>
+{stats}
+<div class="card"><h2>Latest {T.esc(label.lower())} recalls</h2>
+{recall_rows(recs, "../", limit=100)}
+</div>
+{extra}
+"""
+    emit(f"{path}/", f"{label} recalls — latest US {label.lower()} recalls | RecallWire",
+         f"Latest US {label.lower()} recalls from the official agency feeds: "
+         f"{len(recs)} in our records, newest first.", body, "category_hub")
+
+
+def build_brand(fk, display, recs):
+    agencies = ", ".join(sorted({r["agency"] for r in recs}))
+    body = f"""
+<h1>Recalls by {T.esc(display)}</h1>
+<p><strong>{len(recs)}</strong> recalls by this firm appear in our records
+({T.esc(agencies)}), newest first. This page groups spelling variants of
+the firm's name as published by the agencies.</p>
+<div class="card">{recall_rows(recs, "../../")}</div>
+"""
+    emit(f"brands/{fk}/", f"{display} recalls — full recall history | RecallWire",
+         f"Every recall by {display} in our records ({len(recs)}), from the "
+         f"official FDA, USDA, CPSC and NHTSA feeds.", body, "brand_page",
+         lastmod=recs[0]["date"] if recs else None)
+
+
+def build_brands_index(firms):
+    lis = [f'<li><a href="../brands/{fk}/index.html">{T.esc(name)}</a> '
+           f'<span class="small">— {n} recalls</span></li>' for fk, name, n in firms]
+    body = ("<h1>Brands and recalling firms</h1>"
+            f"<p>{len(firms)} firms have recalls in our records.</p>"
+            '<div class="card"><ul class="events">' + "\n".join(lis) + "</ul></div>")
+    emit("brands/", "Recalls by brand and firm | RecallWire",
+         "Every recalling firm in our records, with its recall count and full "
+         "recall history.", body, "brands_index")
+
+
+def vehicle_key(v):
+    return (str(v["year"]), (v["make"] or "").upper(), (v["model"] or "").upper())
+
+
+def build_vehicle(triple, display, recs):
+    year, make, model = triple
+    mslug = util.slugify(make)
+    body = f"""
+<h1>{T.esc(display)} recalls</h1>
+<p><strong>{len(recs)}</strong> NHTSA recall campaigns cover the
+{T.esc(display)} in our records, newest first. Campaign details, the
+defect and the manufacturer's remedy are on each campaign page.</p>
+<div class="card">{recall_rows(recs, "../../../")}</div>
+<p><a href="../../../vehicles/{mslug}/index.html">All {T.esc(make.title() if make.isupper() else make)} recalls →</a></p>
+"""
+    emit(f"vehicles/{mslug}/{year}-{util.slugify(model)}/",
+         f"{display} recalls — {len(recs)} NHTSA campaigns | RecallWire",
+         f"Every NHTSA recall campaign for the {display}: defect, consequence "
+         f"and remedy for each of the {len(recs)} campaigns.", body,
+         "vehicle_page", lastmod=recs[0]["date"] if recs else None, freq="monthly")
+
+
+def build_make(mslug, display, triples, recs):
+    rows = []
+    for (year, make, model), trecs in triples:
+        rows.append(
+            f'<li><a href="../../../vehicles/{mslug}/{year}-{util.slugify(model)}/index.html">'
+            f'{T.esc(year)} {T.esc(model)}</a> '
+            f'<span class="small">— {len(trecs)} campaigns</span></li>')
+    body = f"""
+<h1>{T.esc(display)} recalls</h1>
+<p><strong>{len(recs)}</strong> NHTSA campaigns for this make appear in
+our records. Pick a model year and model for its full campaign history.</p>
+<div class="card"><h2>Models</h2><ul class="events">{''.join(rows)}</ul></div>
+<div class="card"><h2>Latest campaigns</h2>{recall_rows(recs, "../../../", limit=25)}</div>
+"""
+    emit(f"vehicles/{mslug}/", f"{display} recalls — models and campaigns | RecallWire",
+         f"Every NHTSA recall campaign for {display} vehicles in our records, "
+         f"by model year and model.", body, "make_hub",
+         lastmod=recs[0]["date"] if recs else None)
+
+
+def build_state(code, name, own, nationwide):
+    total = len(own) + len(nationwide)
+    body = f"""
+<h1>Recalls distributed in {T.esc(name)}</h1>
+<p><strong>{len(own)}</strong> recalls in our records name
+{T.esc(name)} in their published distribution, plus
+<strong>{len(nationwide)}</strong> recalls the agencies describe as
+distributed nationwide. Newest first.</p>
+<div class="card">{recall_rows(own + nationwide, "../../", limit=150)}</div>
+"""
+    if total > 150:
+        body += f'<p class="small">Showing the latest 150 of {total} recalls.</p>'
+    emit(f"states/{code.lower()}/", f"Recalls in {name} — food, product and vehicle recalls | RecallWire",
+         f"Recalls whose official notices name {name} in their distribution, "
+         f"plus nationwide recalls: {total} in our records.", body, "state_page")
+
+
+def build_states_index(state_counts):
+    lis = [f'<li><a href="../states/{c.lower()}/index.html">{T.esc(util.STATES.get(c, c))}</a> '
+           f'<span class="small">— {n} recalls distributed there (incl. nationwide)</span></li>'
+           for c, n in state_counts]
+    body = ("<h1>Recalls by state</h1><p>States are included only where an "
+            "official notice names the state (or states nationwide "
+            "distribution) in its distribution information.</p>"
+            '<div class="card"><ul class="events">' + "\n".join(lis) + "</ul></div>")
+    emit("states/", "Recalls by state | RecallWire",
+         "Recalls by US state, from the distribution information in the "
+         "official agency notices.", body, "states_index")
+
+
+def build_daily(day, recs, is_today_alias=False):
+    label = fmt_day(day)
+    body = f"""
+<h1>Recalls announced — {T.esc(label)}</h1>
+<p><strong>{len(recs)}</strong> recalls were announced by US agencies on
+this date, from the announcement dates in the agencies' own records.</p>
+<div class="card">{recall_rows(recs, "../../")}</div>
+"""
+    if is_today_alias:
+        emit("days/today/", f"Recalls announced today — {label} | RecallWire",
+             f"Recalls announced today, {label}: {len(recs)} from the FDA, USDA, "
+             f"CPSC and NHTSA.", body, "daily_page", freq="hourly")
+    else:
+        emit(f"days/{day.isoformat()}/", f"Recalls announced — {label} | RecallWire",
+             f"All recalls announced by US agencies on {label}: {len(recs)} "
+             f"recalls with products, identifiers and remedies.", body,
+             "daily_page", lastmod=day.isoformat(), freq="monthly")
+
+
+def build_weekly(monday, recs):
+    iso = monday.isocalendar()
+    key = f"{iso[0]}-w{iso[1]:02d}"
+    label = fmt_day(monday)
+    body = f"""
+<h1>Recalls announced in the week of {T.esc(label)}</h1>
+<p><strong>{len(recs)}</strong> recalls were announced by US agencies in
+this week, from the announcement dates in the agencies' own records.</p>
+<div class="card">{recall_rows(recs, "../../", limit=300)}</div>
+"""
+    if len(recs) > 300:
+        body += f'<p class="small">Showing the latest 300 of {len(recs)}.</p>'
+    emit(f"weeks/{key}/", f"Recalls announced in the week of {label} | RecallWire",
+         f"US recalls announced in the week of {label}: {len(recs)} recalls "
+         f"from the FDA, USDA, CPSC and NHTSA.", body, "weekly_page",
+         lastmod=monday.isoformat(), freq="monthly")
+    return key, label, len(recs)
+
+
+def build_archive(weeks, days):
+    wlis = [f'<li><a href="../weeks/{k}/index.html">Week of {T.esc(label)}</a> '
+            f'<span class="small">— {n} recalls</span></li>' for k, label, n in weeks]
+    dlis = [f'<li><a href="../days/{d.isoformat()}/index.html">{fmt_day(d)}</a> '
+            f'<span class="small">— {n} recalls</span></li>' for d, n in days]
+    body = ("<h1>Recall archive</h1>"
+            '<div class="card"><h2>Recent days</h2><ul class="events">'
+            + "\n".join(dlis) + "</ul></div>"
+            '<div class="card"><h2>Weeks</h2><ul class="events">'
+            + "\n".join(wlis) + "</ul></div>")
+    emit("archive/", "Recall archive — daily and weekly roundups | RecallWire",
+         "Daily and weekly roundups of US recalls, by the announcement dates "
+         "in the official agency records.", body, "archive_index", freq="weekly")
+
+
+def build_about():
+    body = """
+<h1>About RecallWire</h1>
+<div class="card">
+<p>RecallWire is an automated information site. It republishes public
+recall data from four United States government agencies — the
+<strong>Food and Drug Administration</strong> (food, drugs, medical
+devices and pet food, via the openFDA enforcement reports), the
+<strong>USDA Food Safety and Inspection Service</strong> (meat, poultry
+and egg products), the <strong>Consumer Product Safety Commission</strong>
+(consumer products) and the <strong>National Highway Traffic Safety
+Administration</strong> (vehicles and vehicle equipment) — as web pages
+generated automatically from the agencies' own data feeds.</p>
+<h2>How it works</h2>
+<p>A collector reads the agencies' public feeds on a schedule, stores
+each recall exactly as published, and rebuilds the site. No figure or
+identifier on this site is estimated or invented: lot codes, UPCs,
+model numbers and campaign numbers are copied from the source record,
+and if a feed did not publish a field, the page omits it. Each page is
+dated by the announcement date in the agency's record — for the FDA
+that is the recall initiation date in its enforcement data, for FSIS
+the recall date, for the CPSC the recall date, and for NHTSA the date
+its report was received.</p>
+<h2>Coverage in this phase</h2>
+<p>FDA enforcement reports from the last 180 days at launch, growing
+daily; USDA FSIS recalls and public health alerts in full; CPSC recalls
+from the last 24 months; NHTSA campaigns announced from 2010 onward.
+State pages exist only where a notice's own distribution information
+names the state (or states nationwide distribution).</p>
+<h2>Not advice, and not the official source</h2>
+<p>RecallWire is a republication service, not affiliated with any
+agency, and it gives no medical or legal advice. The "what to do" text
+on each page is the agency's own published remedy. Always confirm
+details on the official agency page before acting: each recall page
+links to it.</p>
+</div>
+"""
+    emit("about/", "About RecallWire — data sources and method",
+         "How RecallWire works: automated republication of FDA, USDA FSIS, "
+         "CPSC and NHTSA recall data, with sources and coverage notes.",
+         body, "about", freq="monthly")
+
+
+# ---------- main ----------
+
+def main():
+    with open(CONFIG_PATH, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    base_url = cfg.get("base_url", "").rstrip("/")
+    with open(STORE_PATH, encoding="utf-8") as fh:
+        store = json.load(fh)
+
+    recalls = sorted(store["recalls"].values(),
+                     key=lambda r: (r["date"] or "", r["id"]), reverse=True)
+    cutoff30 = (TODAY - timedelta(days=30)).isoformat()
+
+    by_cat = defaultdict(list)
+    by_firm = defaultdict(list)
+    firm_names = defaultdict(Counter)
+    by_triple = defaultdict(list)
+    by_make = defaultdict(list)
+    make_names = {}
+    by_state = defaultdict(list)
+    nationwide = []
+    by_date = defaultdict(list)
+    by_week = defaultdict(list)
+    for r in recalls:
+        by_cat[r["category"]].append(r)
+        if r["firm"]:
+            fk = util.firm_key(r["firm"])
+            if fk:
+                by_firm[fk].append(r)
+                firm_names[fk][r["firm"]] += 1
+        for v in r.get("vehicles") or []:
+            key = vehicle_key(v)
+            by_triple[key].append(r)
+            mslug = util.slugify(key[1])
+            by_make[mslug].append(r)
+            make_names.setdefault(mslug, key[1])
+        if r["states"] == ["US"]:
+            nationwide.append(r)
+        else:
+            for c in r["states"] or []:
+                by_state[c].append(r)
+        d = util.iso_to_date(r["date"])
+        if d:
+            by_date[d].append(r)
+            by_week[d - timedelta(days=d.weekday())].append(r)
+
+    if os.path.exists(DIST):
+        shutil.rmtree(DIST)
+    os.makedirs(DIST)
+
+    recent30 = sum(1 for r in recalls if (r["date"] or "") >= cutoff30)
+    build_home(recalls, by_cat, recent30)
+
+    for r in recalls:
+        build_recall_page(r, by_firm, by_triple)
+
+    # Vehicle structures first (the vehicles hub links to make hubs).
+    make_triples = defaultdict(list)
+    for key, trecs in by_triple.items():
+        make_triples[util.slugify(key[1])].append((key, trecs))
+    for (year, make, model), trecs in by_triple.items():
+        display = f"{year} {make} {model}"
+        build_vehicle((year, make, model), display, trecs)
+    for mslug, triples in make_triples.items():
+        triples_sorted = sorted(triples, key=lambda kt: (-int(kt[0][0]) if str(kt[0][0]).isdigit() else 0, kt[0][2]))
+        display = make_names.get(mslug, mslug)
+        build_make(mslug, display, triples_sorted, by_make[mslug])
+
+    for key, label, path in CATEGORIES:
+        recs = by_cat[key]
+        r30 = sum(1 for r in recs if (r["date"] or "") >= cutoff30)
+        extra = ""
+        if key == "vehicles":
+            lis = [f'<li><a href="../vehicles/{m}/index.html">{T.esc(make_names.get(m, m))}</a> '
+                   f'<span class="small">— {len(by_make[m])} campaigns</span></li>'
+                   for m in sorted(by_make, key=lambda m: -len(by_make[m]))]
+            extra = ('<div class="card"><h2>Recalls by make</h2><ul class="events">'
+                     + "\n".join(lis) + "</ul></div>")
+        build_category(key, label, path, recs, r30, extra=extra)
+
+    firm_list = []
+    for fk, recs in by_firm.items():
+        display = firm_names[fk].most_common(1)[0][0]
+        build_brand(fk, display, recs)
+        firm_list.append((fk, display, len(recs)))
+    build_brands_index(sorted(firm_list, key=lambda x: -x[2]))
+
+    state_counts = []
+    for code in sorted(set(by_state) | {c for c in util.STATES}):
+        own = by_state.get(code, [])
+        if not own and not nationwide:
+            continue
+        if not own:
+            continue  # a state page needs at least one recall naming the state
+        build_state(code, util.STATES.get(code, code), own, nationwide)
+        state_counts.append((code, len(own) + len(nationwide)))
+    build_states_index(sorted(state_counts, key=lambda x: -x[1]))
+
+    daily_cutoff = TODAY - timedelta(days=370)
+    day_list = []
+    for day in sorted(by_date, reverse=True):
+        if day >= daily_cutoff:
+            build_daily(day, by_date[day])
+            day_list.append((day, len(by_date[day])))
+    build_daily(TODAY, by_date.get(TODAY, []), is_today_alias=True)
+
+    week_list = []
+    for monday in sorted(by_week, reverse=True):
+        week_list.append(build_weekly(monday, by_week[monday]))
+    build_archive(week_list, day_list[:60])
+
+    build_about()
+
+    write("404.html", T.page("Page not found", "Page not found", "",
+                             "<h1>Page not found</h1><p>This page does not "
+                             "exist. Try the <a href=\"index.html\">homepage</a> "
+                             "or the <a href=\"archive/index.html\">archive</a>.</p>",
+                             STAMP))
+    counts["not_found"] = 1
+
+    # sitemap.xml (+ chunked index when the URL count passes the
+    # 50,000-URL sitemap protocol limit)
+    def urlset(entries):
+        items = []
+        for path, lastmod, freq in entries:
+            loc = f"{base_url}/{path}" if path else f"{base_url}/"
+            items.append(f"<url><loc>{loc}</loc><lastmod>{lastmod}</lastmod>"
+                         f"<changefreq>{freq}</changefreq></url>")
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                + "\n".join(items) + "\n</urlset>\n")
+
+    if len(sitemap) <= 45000:
+        write("sitemap.xml", urlset(sitemap))
+        n_maps = 1
+    else:
+        chunks = [sitemap[i:i + 45000] for i in range(0, len(sitemap), 45000)]
+        index_items = []
+        for i, chunk in enumerate(chunks, 1):
+            write(f"sitemap-{i}.xml", urlset(chunk))
+            index_items.append(f"<sitemap><loc>{base_url}/sitemap-{i}.xml</loc>"
+                               f"<lastmod>{TODAY.isoformat()}</lastmod></sitemap>")
+        write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n'
+              '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+              + "\n".join(index_items) + "\n</sitemapindex>\n")
+        n_maps = len(chunks)
+    write("robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: {base_url}/sitemap.xml\n")
+
+    total = sum(counts.values()) + 1 + n_maps  # + robots.txt + sitemap file(s)
+    print("Build complete:", dict(counts), "| sitemap URLs:", len(sitemap),
+          "| sitemap files:", n_maps, "| pages+files:", total)
+
+
+if __name__ == "__main__":
+    main()
