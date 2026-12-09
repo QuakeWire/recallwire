@@ -69,6 +69,7 @@ def page(title, description, root, body, build_stamp):
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="google-site-verification" content="xTULcnlPqGo3xHbw3g9k3xdakJszCUafPNbWkm2Rk4k">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title>
 <meta name="description" content="{esc(description)}">
