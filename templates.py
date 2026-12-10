@@ -52,6 +52,11 @@ pre.codes{white-space:pre-wrap;word-break:break-word;background:#f6f8fa;
 border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:13px}
 a.official{display:inline-block;background:var(--acc);color:#fff;border-radius:6px;
 padding:8px 14px;font-weight:600}
+.tool input[type=text],.tool select{width:100%;padding:10px;font-size:16px;
+border:1px solid var(--line);border-radius:6px;margin:6px 0;background:#fff;color:var(--ink)}
+.tool .row{display:flex;gap:10px;flex-wrap:wrap}
+.tool .row select{flex:1;min-width:130px;width:auto}
+.tool .go{margin-top:10px}
 """
 
 
@@ -81,6 +86,7 @@ def page(title, description, root, body, build_stamp):
 <div class="tag">Every food, drug, product and vehicle recall in the US — from the official feeds, as the agencies announce them.</div>
 <nav class="main">
 <a href="{root}index.html">Home</a>
+<a href="{root}search/index.html">Search</a>
 <a href="{root}food/index.html">Food</a>
 <a href="{root}medicine/index.html">Medicine &amp; Devices</a>
 <a href="{root}vehicles/index.html">Vehicles</a>

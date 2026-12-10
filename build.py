@@ -132,6 +132,12 @@ def build_home(recalls, by_cat, recent30):
 Inspection Service, the CPSC and NHTSA, collected automatically from the
 agencies' own data feeds and republished exactly as announced.</p>
 {stats}
+<div class="card"><h2>Check your stuff</h2>
+<p>Is your car, your food or a product in your home recalled? Use the
+<a href="search/index.html"><strong>search page</strong></a> to look up any
+recall by name or brand — or pick your vehicle's year, make and model and
+see every NHTSA campaign that covers it.</p>
+<p><a class="official" href="search/index.html">Search recalls &amp; check your vehicle →</a></p></div>
 <div class="card"><h2>Latest recalls</h2>
 {recall_rows(latest, "")}
 <p><a href="days/today/index.html">All recalls announced today →</a></p></div>
@@ -434,6 +440,157 @@ def build_archive(weeks, days):
          "in the official agency records.", body, "archive_index", freq="weekly")
 
 
+SEARCH_SCRIPT = """
+<script>
+const ROOT = "%%ROOT%%";
+const MONTHS = ["January","February","March","April","May","June","July",
+  "August","September","October","November","December"];
+let INDEX = null, VEHICLES = null;
+function esc(s){return String(s == null ? "" : s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function fmtDate(iso){ if(!iso) return "Date not published";
+  const p = String(iso).split("-"); if(p.length < 3) return esc(iso);
+  return MONTHS[parseInt(p[1],10)-1] + " " + parseInt(p[2],10) + ", " + p[0]; }
+function chip(a){ return '<span class="agency ' + esc(String(a).replace(/ /g,"-")) +
+  '">' + esc(a) + '</span>'; }
+function row(r){ const firm = r.f ? " \\u2014 " + esc(r.f) : "";
+  const date = r.d ? fmtDate(r.d) + " \\u00b7 " : "";
+  return '<li>' + chip(r.a) + ' <strong><a href="' + ROOT + r.u + 'index.html">' +
+    esc(r.t || "Recall") + '</a></strong>' + firm +
+    '<br><span class="small">' + date + 'Recall ' + esc(r.n) + ' \\u00b7 ' +
+    esc(r.cl) + '</span></li>'; }
+const qEl = document.getElementById('q'), catEl = document.getElementById('cat'),
+  outEl = document.getElementById('results'), stEl = document.getElementById('status');
+function runSearch(){ if(!INDEX){ stEl.textContent = "Loading the recall index\\u2026"; return; }
+  const terms = qEl.value.toLowerCase().split(/\\s+/).filter(Boolean);
+  const c = catEl.value;
+  if(!terms.length){ outEl.innerHTML = "";
+    stEl.textContent = INDEX.length.toLocaleString() +
+      " recalls are searchable. Start typing to filter them."; return; }
+  const hits = [];
+  for(const r of INDEX){ if(c && r.c !== c) continue;
+    let ok = true;
+    for(const t of terms){ if(!r._h.includes(t)){ ok = false; break; } }
+    if(ok){ hits.push(r); if(hits.length >= 4000) break; } }
+  stEl.textContent = !hits.length ? "No recalls match that search." :
+    hits.length.toLocaleString() + " matching recall" + (hits.length === 1 ? "" : "s") +
+    (hits.length > 100 ? " \\u2014 showing the first 100, newest first." : ", newest first.");
+  outEl.innerHTML = '<ul class="events">' + hits.slice(0,100).map(row).join("") + '</ul>'; }
+let timer = null;
+qEl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 150); });
+catEl.addEventListener('change', runSearch);
+const yEl = document.getElementById('vy'), mEl = document.getElementById('vm'),
+  dEl = document.getElementById('vd'), vOut = document.getElementById('vresults'),
+  vSt = document.getElementById('vstatus');
+function fill(sel, items, placeholder){ sel.innerHTML = '<option value="">' + placeholder +
+  '</option>' + items.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join("");
+  sel.disabled = !items.length; }
+yEl.addEventListener('change', () => { vOut.innerHTML = ""; vSt.textContent = "";
+  const makes = [...new Set(VEHICLES.filter(v => v[0] === yEl.value).map(v => v[1]))].sort();
+  fill(mEl, makes, "Make"); fill(dEl, [], "Model"); });
+mEl.addEventListener('change', () => { vOut.innerHTML = ""; vSt.textContent = "";
+  const models = [...new Set(VEHICLES.filter(v => v[0] === yEl.value && v[1] === mEl.value)
+    .map(v => v[2]))].sort();
+  fill(dEl, models, "Model"); });
+dEl.addEventListener('change', () => { vOut.innerHTML = ""; vSt.textContent = "";
+  if(!dEl.value) return;
+  const entry = VEHICLES.find(v => v[0] === yEl.value && v[1] === mEl.value && v[2] === dEl.value);
+  if(!entry) return;
+  const label = entry[0] + " " + entry[1] + " " + entry[2];
+  vSt.innerHTML = "<strong>" + entry[3] + " NHTSA campaign" + (entry[3] === 1 ? "" : "s") +
+    "</strong> cover the " + esc(label) + " in our records.";
+  let html = '<p class="go"><a class="official" href="' + ROOT + entry[4] +
+    'index.html">See all ' + esc(label) + ' recalls \\u2192</a></p>';
+  if(INDEX){ const key = entry[0] + "|" + entry[1] + "|" + entry[2];
+    const hits = INDEX.filter(r => r.v && r.v.includes(key));
+    if(hits.length){ html += '<h2>Most recent campaigns</h2><ul class="events">' +
+      hits.slice(0,25).map(row).join("") + '</ul>' +
+      (hits.length > 25 ? '<p class="small">Showing the 25 most recent; the vehicle page lists them all.</p>' : ""); } }
+  vOut.innerHTML = html; });
+Promise.all([
+  fetch(ROOT + "search-index.json").then(r => r.json()),
+  fetch(ROOT + "vehicles-index.json").then(r => r.json())
+]).then(([idx, veh]) => {
+  INDEX = idx; VEHICLES = veh;
+  for(const r of INDEX){ r._h = (r.t + " " + r.f + " " + r.h + " " + r.p + " " + r.s +
+    " " + r.n + " " + (r.v || []).join(" ").replace(/\\|/g, " ")).toLowerCase(); }
+  fill(yEl, [...new Set(VEHICLES.map(v => v[0]))].sort().reverse(), "Year");
+  runSearch();
+}).catch(() => { stEl.textContent = "The search index could not be loaded. " +
+  "The category, brand and state pages still list every recall."; });
+</script>
+"""
+
+
+def build_search(recalls, by_triple):
+    index = []
+    for r in recalls:
+        veh = []
+        for v in r.get("vehicles") or []:
+            veh.append(f"{v['year']}|{(v['make'] or '').upper()}|{(v['model'] or '').upper()}")
+        products = "; ".join(p["name"] for p in r["products"] if p.get("name"))[:400]
+        snippet = " ".join(((r["reason"] or "")[:250] + " " +
+                            (r["consequence"] or "")[:250]).split())
+        index.append({
+            "t": r["title"] or r["hazard"] or "Recall",
+            "f": r["firm"] or "",
+            "a": r["agency"],
+            "n": r["number"],
+            "d": r["date"] or "",
+            "c": r["category"],
+            "cl": CAT_LABEL.get(r["category"], r["category"] or ""),
+            "h": r["hazard"] or "",
+            "p": products,
+            "s": snippet,
+            "v": veh[:40],
+            "u": recall_path(r),
+        })
+    write("search-index.json",
+          json.dumps(index, ensure_ascii=False, separators=(",", ":")))
+
+    triples = []
+    for (year, make, model), trecs in by_triple.items():
+        path = f"vehicles/{util.slugify(make)}/{year}-{util.slugify(model)}/"
+        triples.append([year, make, model, len(trecs), path])
+    triples.sort(key=lambda t: (t[1], -int(t[0]) if str(t[0]).isdigit() else 0, t[2]))
+    write("vehicles-index.json",
+          json.dumps(triples, ensure_ascii=False, separators=(",", ":")))
+
+    root = "../" * "search/".count("/")
+    cat_options = '<option value="">All categories</option>' + "".join(
+        f'<option value="{k}">{T.esc(label)}</option>' for k, label, _ in CATEGORIES)
+    body = f"""
+<h1>Search recalls &amp; check your vehicle</h1>
+<p>Two ways to check whether something you own is recalled. Both run on
+data downloaded with this page — nothing you type leaves your device.</p>
+<div class="card tool"><h2>Is your vehicle recalled?</h2>
+<p>Pick your vehicle's year, make and model to see every NHTSA recall
+campaign that covers it in our records.</p>
+<div class="row">
+<select id="vy" disabled><option value="">Year</option></select>
+<select id="vm" disabled><option value="">Make</option></select>
+<select id="vd" disabled><option value="">Model</option></select>
+</div>
+<p id="vstatus"></p>
+<div id="vresults"></div>
+</div>
+<div class="card tool"><h2>Search all recalls</h2>
+<p>Search by product name, brand, firm or recall number — for example
+<em>peanut butter</em>, <em>stroller</em> or a brand name.</p>
+<input type="text" id="q" placeholder="Type to search…" autocomplete="off">
+<select id="cat">{cat_options}</select>
+<p id="status" class="small">Loading the recall index…</p>
+<div id="results"></div>
+</div>
+{T.notice_box()}
+{SEARCH_SCRIPT.replace("%%ROOT%%", root)}
+"""
+    emit("search/", "Search recalls & check your vehicle | RecallWire",
+         "Search every US food, drug, product and vehicle recall by name or "
+         "brand, and check any vehicle by year, make and model for NHTSA "
+         "recall campaigns.", body, "search_page", freq="weekly")
+
+
 def build_about():
     body = """
 <h1>About RecallWire</h1>
@@ -589,6 +746,7 @@ def main():
     build_archive(week_list, day_list[:60])
 
     build_about()
+    build_search(recalls, by_triple)
 
     write("404.html", T.page("Page not found", "Page not found", "",
                              "<h1>Page not found</h1><p>This page does not "
