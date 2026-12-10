@@ -30,6 +30,7 @@ agency's own wording — the site gives no medical or legal advice.
 | State pages | `/states/<code>/` |
 | Daily digests | `/days/<date>/`, `/days/today/` |
 | Weekly roundups | `/weeks/<year>-w<week>/` |
+| Largest recalls in history | `/history/`, `/history/<slug>/` |
 | About & sources | `/about/` |
 | `sitemap.xml`, `robots.txt` | at the root |
 

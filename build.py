@@ -10,6 +10,7 @@ Page types (Phase 1):
   * Daily digest pages            /days/<YYYY-MM-DD>/ and /days/today/
   * Weekly roundup pages          /weeks/<YYYY>-w<WW>/
   * Archive index                 /archive/
+  * Largest recalls in history    /history/, /history/<slug>/
   * About & sources               /about/
   * sitemap.xml (+ index if >45k URLs), robots.txt, 404.html
 
@@ -319,6 +320,11 @@ agencies' own data feeds and republished exactly as announced.</p>
 recall by name or brand — or pick your vehicle's year, make and model and
 see every NHTSA campaign that covers it.</p>
 <p><a class="official" href="search/index.html">Search recalls &amp; check your vehicle →</a></p></div>
+<div class="card"><h2>The stories behind the biggest recalls</h2>
+<p>From about 67 million Takata airbags to the 1982 Tylenol poisonings:
+the ten biggest recalls ever, ranked by scale, with the figures as the
+agencies published them.</p>
+<p><a href="history/index.html">The ten largest recalls in history →</a></p></div>
 <div class="card"><h2>Latest recalls</h2>
 {recall_rows(latest, "")}
 <p><a href="days/today/index.html">All recalls announced today →</a></p></div>
@@ -699,7 +705,9 @@ def build_largest(recalls, by_firm):
 <h1>The largest recalls in history</h1>
 <p>The biggest single recall campaigns in our records, ranked by the
 number of vehicles NHTSA's reports list as potentially affected. The
-list is dominated by one defect — Takata air bags — explained below.</p>
+list is dominated by one defect — Takata air bags — explained below.
+For the stories behind the famous recalls, see
+<a href="../history/index.html">the ten largest recalls in history</a>.</p>
 {stats_block([(f"{n_ge_1m:,}", "Campaigns covering a million vehicles or more"),
               (f"{len(ranked):,}", "Campaigns with a published vehicle count"),
               (f"{total_units:,}", "Published vehicle counts, all campaigns combined")])}
@@ -941,6 +949,83 @@ campaign that covers it in our records.</p>
          "recall campaigns.", body, "search_page", freq="weekly")
 
 
+def build_history():
+    """The /history/ section: a hub ranking the largest recalls in
+    history and one page per recall. All content comes from
+    history_data.py — agency-published figures only, each entry naming
+    its sources."""
+    import history_data as HD
+    for h in HD.RECALLS:
+        rows = "\n".join(
+            f'<tr><th scope="row">{T.esc(k)}</th><td>{T.esc(v)}</td></tr>'
+            for k, v in h["facts"])
+        paras = "\n".join(f"<p>{T.esc(p)}</p>" for p in h["paras"])
+        srcs = " · ".join(
+            f'<a href="{T.esc(url)}" rel="noopener">{T.esc(label)}</a>'
+            for label, url in h["sources"])
+        body = f"""
+<h1>{T.esc(h["event_name"])}</h1>
+<p class="small">{T.esc(h["date_label"])} · {T.esc(h["category"])} · {T.esc(h["aka"])}</p>
+<div class="card"><table>{rows}</table></div>
+{paras}
+<p class="small">Sources: {srcs}</p>
+<p><a href="../index.html">← Largest recalls in history</a></p>
+{T.notice_box()}
+"""
+        emit(f'history/{h["slug"]}/',
+             f'{h["event_name"]} ({h["year"]}) | RecallWire',
+             h["desc"], body, "history_page", freq="yearly")
+    # --- hub ---
+    rows = []
+    for h in HD.RECALLS:
+        rows.append(
+            f'<tr><td>{h["rank"]}</td>'
+            f'<td><a href="{h["slug"]}/index.html">'
+            f'{T.esc(h["event_name"])}</a></td>'
+            f'<td>{T.esc(h["scale"])}</td>'
+            f'<td>{T.esc(h["category"])}</td>'
+            f'<td>{T.esc(h["date_label"])}</td></tr>')
+    feats = []
+    for h in HD.RECALLS:
+        if not h.get("featured"):
+            continue
+        feats.append(
+            f'<div class="card"><h3><a href="{h["slug"]}/index.html">'
+            f'{T.esc(h["event_name"])} ({h["year"]})</a></h3>'
+            f'<p class="small">{T.esc(h["feat_text"])}</p></div>')
+    hub = f"""
+<h1>Largest Recalls in History</h1>
+<p class="small">The ten biggest recalls ever — ranked by scale</p>
+<div class="card">
+<p>Every figure on these pages comes from the agency that published it
+— NHTSA, CPSC, the FDA, the CDC, the US Department of Transportation
+or the US Department of Justice — or another reputable source named on
+the entry page. The ranking is by the headline unit count, but the
+measures differ across categories (inflators, bottles, units, vehicles,
+tires, phones, products, cases), so treat it as a rough ordering by
+scale rather than a precise comparison.</p>
+<table class="list">
+<tr><th>#</th><th>Recall</th><th>Scale</th><th>Category</th><th>Date</th></tr>
+{"".join(rows)}
+</table>
+<p class="small">For the largest vehicle campaigns in this site's own records,
+ranked by NHTSA's published potentially-affected counts, see
+<a href="../largest/index.html">the largest recalls in our records</a>.</p>
+</div>
+<h2>Featured stories</h2>
+{"".join(feats)}
+{T.notice_box()}
+"""
+    emit("history/", "Largest Recalls in History | RecallWire",
+         "The ten largest recalls in US history, ranked by scale: "
+         "Takata airbags, the 1982 Tylenol poisonings, IKEA MALM "
+         "dressers, Dieselgate, Toyota, Firestone tires, the GM ignition "
+         "switch, the Galaxy Note 7, Peanut Corporation of America and "
+         "Jensen Farms cantaloupe — with the figures as the agencies "
+         "published them.",
+         hub, "history_hub", freq="monthly")
+
+
 def build_about():
     body = """
 <h1>About RecallWire</h1>
@@ -1096,6 +1181,7 @@ def main():
         week_list.append(build_weekly(monday, by_week[monday]))
     build_archive(week_list, day_list[:60])
 
+    build_history()
     build_about()
     build_search(recalls, by_triple)
     build_largest(recalls, by_firm)
