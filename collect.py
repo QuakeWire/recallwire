@@ -336,6 +336,25 @@ def fetch_fsis_rows():
     if snap.get("status") != "200" or not snap.get("timestamp"):
         raise ValueError("no usable Wayback snapshot of the FSIS API")
     ts = snap["timestamp"]
+    # Freshness trigger (Morgan approved 2026-12-09): the archive's own
+    # crawlers are not Akamai-blocked, and anyone may request a capture of
+    # a public page. If the newest snapshot of the API is over a week old,
+    # ask the archive for a fresh one. Fire-and-forget — the capture lands
+    # within minutes to hours and the NEXT run picks it up, which keeps
+    # the lag near a week instead of letting it grow unbounded. At most
+    # one request per week by construction.
+    try:
+        snap_dt = datetime.strptime(ts, "%Y%m%d%H%M%S").replace(
+            tzinfo=timezone.utc)
+        age_days = (datetime.now(timezone.utc) - snap_dt).days
+        if age_days > 7:
+            print(f"  FSIS: snapshot is {age_days} days old; "
+                  "requesting a fresh archive capture")
+            fetch_bytes("https://web.archive.org/save/" + FSIS_URL,
+                        timeout=60)
+            print("  FSIS: fresh capture requested")
+    except Exception as trig_err:  # never fail the run over the trigger
+        print(f"  FSIS: freshness trigger failed ({trig_err}); continuing")
     payload = fetch_bytes(f"https://web.archive.org/web/{ts}id_/{FSIS_URL}",
                           timeout=300)
     if payload[:2] == b"\x1f\x8b":  # archive may serve the body gzipped raw
