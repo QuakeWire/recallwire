@@ -284,6 +284,22 @@ def action_box(r):
 
 def build_home(recalls, by_cat, recent30):
     latest = recalls[:25]
+    top1 = None
+    for r in recalls:
+        n = parse_units(r.get("units"))
+        if n and (top1 is None or n > top1[0]):
+            top1 = (n, r)
+    record_card = ""
+    if top1:
+        n, r = top1
+        record_card = f"""
+<div class="card"><h2>From the record books</h2>
+<p>The largest single campaign in our records covered
+<strong>{n:,}</strong> vehicles: {T.esc(r['firm'] or '')} — {T.esc(r['title'] or r['hazard'] or '')},
+announced {fmt_date(r['date'])}. See how it compares with the rest of
+the list.</p>
+<p><a class="official" href="largest/index.html">The largest recalls in history →</a></p></div>
+"""
     stats = stats_block(
         [(f"{len(recalls):,}", "Recalls in our records"),
          (f"{recent30:,}", "Announced in the last 30 days")]
@@ -296,6 +312,7 @@ agencies' own data feeds and republished exactly as announced.</p>
 {stats}
 {chart_card("Recalls by month", svg_bars(monthly_pairs(recalls)),
             "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.")}
+{record_card}
 <div class="card"><h2>Check your stuff</h2>
 <p>Is your car, your food or a product in your home recalled? Use the
 <a href="search/index.html"><strong>search page</strong></a> to look up any
@@ -551,17 +568,173 @@ distributed nationwide. Newest first.</p>
          f"plus nationwide recalls: {total} in our records.", body, "state_page")
 
 
-def build_states_index(state_counts):
+TILE_POS = {
+    "WA": (0, 0), "OR": (0, 1), "CA": (0, 2), "AK": (0, 4), "ID": (1, 0),
+    "NV": (1, 1), "UT": (1, 2), "AZ": (1, 3), "HI": (1, 4), "MT": (2, 0),
+    "WY": (2, 1), "CO": (2, 2), "NM": (2, 3), "ND": (3, 0), "SD": (3, 1),
+    "NE": (3, 2), "KS": (4, 2), "OK": (4, 3), "TX": (4, 4), "MN": (4, 0),
+    "IA": (4, 1), "MO": (5, 3), "AR": (5, 4), "LA": (5, 5), "WI": (5, 0),
+    "IL": (5, 1), "MI": (6, 0), "IN": (6, 1), "KY": (6, 2), "TN": (6, 3),
+    "MS": (6, 4), "OH": (7, 1), "WV": (7, 2), "GA": (7, 3), "AL": (7, 4),
+    "PA": (8, 1), "VA": (8, 2), "NC": (8, 3), "SC": (8, 4), "FL": (8, 5),
+    "VT": (9, 0), "NY": (9, 1), "NJ": (9, 2), "MD": (9, 3), "NH": (10, 0),
+    "MA": (10, 1), "CT": (10, 2), "DE": (10, 3), "DC": (10, 4), "ME": (11, 0),
+    "RI": (11, 1),
+}
+TILE_SHADES = ["#e8edf3", "#bcd3ee", "#7fa8d9", "#3d78c2", "#0b5394"]
+
+
+def state_map_svg(own_counts, linked):
+    """Tile-grid US map: one labelled square per state + DC, shaded by how
+    many recalls name the state in their published distribution."""
+    nonzero = sorted(c for c in own_counts.values() if c > 0)
+    if not nonzero:
+        return ""
+    def cut(p):
+        return nonzero[min(len(nonzero) - 1, int(p * len(nonzero)))]
+    b1, b2, b3 = cut(0.34), cut(0.67), cut(0.9)
+
+    def bucket(n):
+        if n <= 0:
+            return 0
+        if n <= b1:
+            return 1
+        if n <= b2:
+            return 2
+        if n <= b3:
+            return 3
+        return 4
+
+    cell, size = 56, 52
+    W = 12 * cell
+    H = 6 * cell
+    parts = [f'<svg class="chart" viewBox="0 0 {W} {H}" role="img" aria-label="Map of recalls by state">']
+    for code, (col, row) in TILE_POS.items():
+        n = own_counts.get(code, 0)
+        bk = bucket(n)
+        fill = TILE_SHADES[bk]
+        ink = "#ffffff" if bk >= 3 else "#1a2332"
+        sub = "#dbe7f5" if bk >= 3 else "#5a6a7f"
+        x, y = col * cell + 2, row * cell + 2
+        tile = (f'<rect x="{x}" y="{y}" width="{size}" height="{size}" rx="7" fill="{fill}">'
+                f'<title>{T.esc(util.STATES.get(code, code))}: {n:,} recalls naming this state</title></rect>'
+                f'<text x="{x + size // 2}" y="{y + 23}" font-size="15" font-weight="700" '
+                f'text-anchor="middle" fill="{ink}">{code}</text>'
+                f'<text x="{x + size // 2}" y="{y + 40}" font-size="11" '
+                f'text-anchor="middle" fill="{sub}">{n:,}</text>')
+        if code in linked:
+            tile = f'<a href="../states/{code.lower()}/index.html">{tile}</a>'
+        parts.append(tile)
+    parts.append("</svg>")
+    legend = ('<p class="small">Recalls naming the state:'
+              f'<span class="sw" style="background:{TILE_SHADES[0]}"></span>0'
+              f'<span class="sw" style="background:{TILE_SHADES[1]}"></span>1–{b1:,}'
+              f'<span class="sw" style="background:{TILE_SHADES[2]}"></span>up to {b2:,}'
+              f'<span class="sw" style="background:{TILE_SHADES[3]}"></span>up to {b3:,}'
+              f'<span class="sw" style="background:{TILE_SHADES[4]}"></span>more than {b3:,}</p>')
+    return "".join(parts) + legend
+
+
+def build_states_index(state_counts, own_counts, nationwide_n):
     lis = [f'<li><a href="../states/{c.lower()}/index.html">{T.esc(util.STATES.get(c, c))}</a> '
            f'<span class="small">— {n} recalls distributed there (incl. nationwide)</span></li>'
            for c, n in state_counts]
+    linked = {c for c, _ in state_counts}
+    map_html = state_map_svg(own_counts, linked)
+    map_card = ""
+    if map_html:
+        map_card = (f'<div class="card"><h2>Map — recalls by state</h2>{map_html}'
+                    f'<p class="small">Each square is a state (plus DC), shaded by '
+                    f'how many recalls in our records name it in their published '
+                    f'distribution. The {nationwide_n:,} recalls described as '
+                    f'distributed nationwide are counted in every state\'s list '
+                    f'below but are not part of the shading. Tap a shaded state '
+                    f'for its page.</p></div>')
     body = ("<h1>Recalls by state</h1><p>States are included only where an "
             "official notice names the state (or states nationwide "
             "distribution) in its distribution information.</p>"
-            '<div class="card"><ul class="events">' + "\n".join(lis) + "</ul></div>")
+            + map_card
+            + '<div class="card"><ul class="events">' + "\n".join(lis) + "</ul></div>")
     emit("states/", "Recalls by state | RecallWire",
          "Recalls by US state, from the distribution information in the "
          "official agency notices.", body, "states_index")
+
+
+def parse_units(u):
+    s = (u or "").replace(",", "").strip()
+    return int(s) if s.isdigit() else None
+
+
+def build_largest(recalls, by_firm):
+    ranked = []
+    for r in recalls:
+        n = parse_units(r.get("units"))
+        if n:
+            ranked.append((n, r))
+    ranked.sort(key=lambda t: (-t[0], t[1]["date"] or ""))
+    top = ranked[:50]
+    n_ge_1m = sum(1 for n, _ in ranked if n >= 1_000_000)
+    total_units = sum(n for n, _ in ranked)
+    takata = [(n, r) for n, r in ranked if "TAKATA" in (r["firm"] or "").upper()]
+    takata_units = sum(n for n, _ in takata)
+
+    rows = []
+    for i, (n, r) in enumerate(top, 1):
+        title = r["title"] or r["hazard"] or "Recall"
+        firm_html = T.esc(r["firm"] or "")
+        fk = util.firm_key(r["firm"]) if r["firm"] else None
+        if fk and fk in by_firm:
+            firm_html = f'<a href="../brands/{fk}/index.html">{firm_html}</a>'
+        rows.append(
+            f'<tr><td>{i}</td>'
+            f'<td><strong><a href="../{recall_path(r)}index.html">{T.esc(title)}</a></strong>'
+            f'<br><span class="small">{T.esc(r["hazard"] or "")} · Campaign {T.esc(r["number"])}</span></td>'
+            f'<td>{firm_html}</td><td>{fmt_date(r["date"])}</td>'
+            f'<td class="n"><strong>{n:,}</strong></td></tr>')
+    table = ('<table class="list"><tr><th>#</th><th>Recall</th><th>Firm</th>'
+             '<th>Announced</th><th class="n">Potentially affected</th></tr>'
+             + "".join(rows) + "</table>")
+
+    body = f"""
+<h1>The largest recalls in history</h1>
+<p>The biggest single recall campaigns in our records, ranked by the
+number of vehicles NHTSA's reports list as potentially affected. The
+list is dominated by one defect — Takata air bags — explained below.</p>
+{stats_block([(f"{n_ge_1m:,}", "Campaigns covering a million vehicles or more"),
+              (f"{len(ranked):,}", "Campaigns with a published vehicle count"),
+              (f"{total_units:,}", "Published vehicle counts, all campaigns combined")])}
+<div class="card"><h2>The 50 largest campaigns</h2>
+{table}
+<p class="small">A vehicle covered by two campaigns counts in both — the
+combined figure above is the sum of the published campaign figures, not
+a count of distinct vehicles.</p></div>
+<div class="card"><h2>Why Takata tops the list</h2>
+<p>Takata's air bag inflators could explode when the air bag deployed,
+sending metal fragments into the cabin. Because the inflators were sold
+to nearly every major carmaker, the recall was announced manufacturer
+by manufacturer and region by region from 2015 onward — which is why it
+appears here as many separate campaigns ({len(takata)} Takata campaigns
+in our records, their published figures summing to {takata_units:,}
+vehicles) rather than one line. NHTSA puts the full Takata recall at
+approximately <strong>67 million air bags</strong> in tens of millions
+of vehicles, and has confirmed 28 deaths in the United States from
+exploding Takata inflators. <a href="https://www.nhtsa.gov/equipment/takata-recall-spotlight"
+rel="noopener">NHTSA's Takata recall spotlight →</a></p></div>
+<div class="card"><h2>How this ranking works</h2>
+<p>Only NHTSA publishes a comparable "potentially affected" count for
+every campaign, so this ranking covers the vehicle campaigns in our
+records (announced from 2010 onward). Food recalls are measured in
+pounds, cases or establishments, and the other agencies often state
+quantities in prose or not at all — figures that cannot be ranked on
+the same scale without guessing, and this site does not guess. Every
+figure above is the number in the agency's own record, and each row
+links to the campaign's full page.</p></div>
+{T.notice_box()}
+"""
+    emit("largest/", "The largest recalls in history — ranked by vehicles affected | RecallWire",
+         "The 50 largest US recall campaigns in our records, ranked by "
+         "NHTSA's published potentially-affected vehicle counts, and why "
+         "Takata air bags dominate the list.", body, "largest_page", freq="weekly")
 
 
 def build_daily(day, recs, is_today_alias=False):
@@ -907,7 +1080,8 @@ def main():
             continue  # a state page needs at least one recall naming the state
         build_state(code, util.STATES.get(code, code), own, nationwide)
         state_counts.append((code, len(own) + len(nationwide)))
-    build_states_index(sorted(state_counts, key=lambda x: -x[1]))
+    build_states_index(sorted(state_counts, key=lambda x: -x[1]),
+                       {c: len(v) for c, v in by_state.items()}, len(nationwide))
 
     daily_cutoff = TODAY - timedelta(days=370)
     day_list = []
@@ -924,6 +1098,7 @@ def main():
 
     build_about()
     build_search(recalls, by_triple)
+    build_largest(recalls, by_firm)
 
     write("404.html", T.page("Page not found", "Page not found", "",
                              "<h1>Page not found</h1><p>This page does not "

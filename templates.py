@@ -61,6 +61,9 @@ padding:3px 11px;border:1px solid var(--line);background:#eef2f7;color:var(--ink
 .badge.b-dark{background:#1a2332;color:#fff;border-color:#1a2332}
 .badge.b-mut{background:#eef2f7;color:var(--mut)}
 .actionbox{border-left:5px solid var(--red)}
+td.n,th.n{text-align:right}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;
+margin:0 4px 0 12px;vertical-align:-1px;border:1px solid var(--line)}
 .chart{width:100%;height:auto;display:block}
 .tool input[type=text],.tool select{width:100%;padding:10px;font-size:16px;
 border:1px solid var(--line);border-radius:6px;margin:6px 0;background:#fff;color:var(--ink)}
@@ -100,6 +103,7 @@ def page(title, description, root, body, build_stamp):
 <a href="{root}food/index.html">Food</a>
 <a href="{root}medicine/index.html">Medicine &amp; Devices</a>
 <a href="{root}vehicles/index.html">Vehicles</a>
+<a href="{root}largest/index.html">Largest</a>
 <a href="{root}products/index.html">Home &amp; Products</a>
 <a href="{root}pet-food/index.html">Pet Food</a>
 <a href="{root}brands/index.html">Brands</a>
