@@ -310,10 +310,45 @@ def normalise_fsis(rows):
     return records
 
 
-def collect_fsis(store):
-    rows = fetch_json(FSIS_URL, headers=FSIS_HEADERS, timeout=180)
+def fetch_fsis_rows():
+    """FSIS rows from the live API. Akamai blocks this network and GitHub's
+    runners with 403 regardless of headers (verified 2026-12-09, full
+    browser header set included), so on any live failure fall back to the
+    newest Wayback Machine snapshot of the same official API response.
+    The snapshot payload is verbatim FSIS data — only the transport
+    differs — and the live endpoint is always tried first, every run, so
+    the feed heals itself if the block ever lifts."""
+    try:
+        rows = fetch_json(FSIS_URL, headers=FSIS_HEADERS, timeout=180)
+        if not isinstance(rows, list):
+            raise ValueError(f"unexpected FSIS payload type: {type(rows)}")
+        print("  FSIS: live API")
+        return rows
+    except Exception as live_err:
+        print(f"  FSIS: live API failed ({live_err}); trying Wayback snapshot")
+    # The availability service answers instantly for scheme-less URLs and
+    # times out on the full https:// form (verified 2026-12-09).
+    bare = FSIS_URL.split("://", 1)[-1]
+    avail = fetch_json(
+        "https://archive.org/wayback/available?url="
+        + urllib.parse.quote(bare, safe=""), timeout=60)
+    snap = (avail.get("archived_snapshots") or {}).get("closest") or {}
+    if snap.get("status") != "200" or not snap.get("timestamp"):
+        raise ValueError("no usable Wayback snapshot of the FSIS API")
+    ts = snap["timestamp"]
+    payload = fetch_bytes(f"https://web.archive.org/web/{ts}id_/{FSIS_URL}",
+                          timeout=300)
+    if payload[:2] == b"\x1f\x8b":  # archive may serve the body gzipped raw
+        payload = gzip.GzipFile(fileobj=io.BytesIO(payload)).read()
+    rows = json.loads(payload.decode("utf-8", "replace"))
     if not isinstance(rows, list):
-        raise ValueError(f"unexpected FSIS payload type: {type(rows)}")
+        raise ValueError(f"unexpected Wayback FSIS payload type: {type(rows)}")
+    print(f"  FSIS: Wayback snapshot {ts}")
+    return rows
+
+
+def collect_fsis(store):
+    rows = fetch_fsis_rows()
     recs = normalise_fsis(rows)
     store["recalls"].update(recs)
     print(f"  FSIS: {len(rows)} rows -> {len(recs)} unique recalls")
