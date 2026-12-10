@@ -19,6 +19,7 @@ relative so the site works from any domain (and straight off disk).
 """
 import json
 import os
+import re
 import shutil
 import sys
 from collections import Counter, defaultdict
@@ -118,6 +119,167 @@ def stats_block(pairs):
     return f'<div class="stats">{cells}</div>'
 
 
+# ---------- charts (build-time SVG, no JavaScript) ----------
+
+def svg_bars(pairs, color="#0b5394"):
+    """Vertical bar chart from [(label, value)]; '' when there is nothing to show."""
+    if not pairs:
+        return ""
+    top = max(v for _, v in pairs)
+    if top <= 0:
+        return ""
+    W, H, base, top_room = 640, 192, 160, 28
+    n = len(pairs)
+    slot = W / n
+    bw = min(46, slot * 0.62)
+    parts = [f'<svg class="chart" viewBox="0 0 {W} {H}" role="img" aria-label="Bar chart">',
+             f'<line x1="0" y1="{base}" x2="{W}" y2="{base}" stroke="#d8dee7" stroke-width="1"/>']
+    for i, (label, v) in enumerate(pairs):
+        h = 0 if v == 0 else max(3, (base - top_room) * v / top)
+        x = i * slot + (slot - bw) / 2
+        y = base - h
+        parts.append(f'<rect x="{x:.0f}" y="{y:.0f}" width="{bw:.0f}" height="{h:.0f}" '
+                     f'fill="{color}"><title>{T.esc(label)}: {v:,}</title></rect>')
+        parts.append(f'<text x="{x + bw / 2:.0f}" y="{y - 5:.0f}" font-size="12" '
+                     f'text-anchor="middle" fill="#1a2332">{v:,}</text>')
+        parts.append(f'<text x="{i * slot + slot / 2:.0f}" y="{base + 17}" font-size="11" '
+                     f'text-anchor="middle" fill="#5a6a7f">{T.esc(label)}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_hbars(pairs, color="#0b5394"):
+    """Horizontal bar chart from [(label, value)] for short category lists."""
+    if not pairs:
+        return ""
+    top = max(v for _, v in pairs)
+    if top <= 0:
+        return ""
+    W = 640
+    label_w, val_w = 150, 56
+    bar_max = W - label_w - val_w
+    H = 6 + 26 * len(pairs)
+    parts = [f'<svg class="chart" viewBox="0 0 {W} {H}" role="img" aria-label="Bar chart">']
+    for i, (label, v) in enumerate(pairs):
+        y = 6 + i * 26
+        w = 0 if v == 0 else max(3, bar_max * v / top)
+        parts.append(f'<text x="0" y="{y + 13}" font-size="12" fill="#1a2332">{T.esc(label)}</text>')
+        parts.append(f'<rect x="{label_w}" y="{y}" width="{w:.0f}" height="16" '
+                     f'fill="{color}"><title>{T.esc(label)}: {v:,}</title></rect>')
+        parts.append(f'<text x="{label_w + w + 7:.0f}" y="{y + 13}" font-size="12" '
+                     f'fill="#1a2332">{v:,}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def monthly_pairs(records, months=12):
+    """[(label, count)] for the last `months` calendar months, oldest first."""
+    counts = Counter((r["date"] or "")[:7] for r in records if r["date"])
+    seq = []
+    y, m = TODAY.year, TODAY.month
+    for _ in range(months):
+        seq.append((y, m))
+        m -= 1
+        if m == 0:
+            m, y = 12, y - 1
+    out = []
+    for i, (yy, mm) in enumerate(reversed(seq)):
+        label = datetime(yy, mm, 1).strftime("%b")
+        if mm == 1 or i == 0:
+            label += f" '{str(yy)[2:]}"
+        out.append((label, counts.get(f"{yy:04d}-{mm:02d}", 0)))
+    return out
+
+
+def timeline_pairs(records):
+    """A brand's recall timeline: monthly bars, or yearly when the span is long."""
+    months = Counter((r["date"] or "")[:7] for r in records if r["date"])
+    if not months:
+        return []
+    keys = sorted(months)
+    if len(keys) > 24:
+        years = Counter()
+        for k, c in months.items():
+            years[k[:4]] += c
+        return [(y, years[y]) for y in sorted(years)]
+    first, last = keys[0], keys[-1]
+    y, m = int(first[:4]), int(first[5:7])
+    ey, em = int(last[:4]), int(last[5:7])
+    out = []
+    while (y, m) <= (ey, em):
+        key = f"{y:04d}-{m:02d}"
+        label = datetime(y, m, 1).strftime("%b") + (f" '{str(y)[2:]}" if m == 1 or not out else "")
+        out.append((label, months.get(key, 0)))
+        m += 1
+        if m == 13:
+            m, y = 1, y + 1
+    return out
+
+
+def chart_card(title, chart, note):
+    if not chart:
+        return ""
+    return (f'<div class="card"><h2>{T.esc(title)}</h2>{chart}'
+            f'<p class="small">{T.esc(note)}</p></div>')
+
+
+# ---------- risk badges and the action box ----------
+
+def risk_badges(r):
+    """Badges built only from fields the agency itself published."""
+    badges = []
+    hz = r["hazard"] or ""
+    if r["agency_key"] in ("fda", "fsis"):
+        if hz.startswith("Class I"):
+            badges.append('<span class="badge b-red">Class I — most serious</span>')
+        elif hz.startswith("Class II"):
+            badges.append('<span class="badge b-org">Class II</span>')
+        elif hz.startswith("Class III"):
+            badges.append('<span class="badge b-amb">Class III</span>')
+        elif hz.startswith("Public Health Alert"):
+            badges.append('<span class="badge b-dark">Public Health Alert</span>')
+    for flag in r.get("flags") or []:
+        cls = "b-red" if "do not drive" in flag else "b-org"
+        badges.append(f'<span class="badge {cls}">⚠ {T.esc(flag)}</span>')
+    if r["agency_key"] == "nhtsa" and hz:
+        comp = hz.title().replace(":", ": ")
+        badges.append(f'<span class="badge b-mut">Component: {T.esc(comp)}</span>')
+    if r.get("units"):
+        badges.append(f'<span class="badge b-dark">Units affected: {T.esc(r["units"])} (as published)</span>')
+    return badges
+
+
+def first_sentence(text, cap=300):
+    t = " ".join((text or "").split())
+    if not t:
+        return ""
+    m = re.search(r"[.!?]\s", t[40:])
+    if m and 40 + m.start() + 1 <= cap:
+        return t[:40 + m.start() + 1]
+    return t[:cap].rstrip() + ("…" if len(t) > cap else "")
+
+
+def action_box(r):
+    badges = risk_badges(r)
+    lead = first_sentence(r["remedy"]) if r["remedy"] else ""
+    if not badges and not lead:
+        return ""
+    box = '<div class="card actionbox">'
+    if badges:
+        box += '<div class="badges">' + "".join(badges) + "</div>"
+    if lead:
+        box += (f'<p><strong>What to do</strong> <span class="small">(from '
+                f'{T.esc(r["agency"])}\'s published remedy — the full text is '
+                f'below)</span></p><p>{T.esc(lead)}</p>')
+    else:
+        box += (f'<p><strong>What to do:</strong> the {T.esc(r["agency"])} record '
+                f'for this recall does not include remedy text. See the official '
+                f'notice for what to do.</p>')
+    box += (f'<p><a class="official" href="{T.esc(r["url"])}" rel="noopener">'
+            f'Official notice at {T.esc(r["agency"])} →</a></p></div>')
+    return box
+
+
 # ---------- page builders ----------
 
 def build_home(recalls, by_cat, recent30):
@@ -132,6 +294,8 @@ def build_home(recalls, by_cat, recent30):
 Inspection Service, the CPSC and NHTSA, collected automatically from the
 agencies' own data feeds and republished exactly as announced.</p>
 {stats}
+{chart_card("Recalls by month", svg_bars(monthly_pairs(recalls)),
+            "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.")}
 <div class="card"><h2>Check your stuff</h2>
 <p>Is your car, your food or a product in your home recalled? Use the
 <a href="search/index.html"><strong>search page</strong></a> to look up any
@@ -194,6 +358,7 @@ def build_recall_page(r, by_firm, by_triple):
 <p>{T.agency_chip(r['agency'])} <span class="small">{fmt_date(r['date'])} ·
 {T.esc(CAT_LABEL.get(r['category'], ''))}</span></p>
 {T.notice_box()}
+{action_box(r)}
 <div class="card"><table>{rows}</table></div>
 """
     if r["title"]:
@@ -279,6 +444,8 @@ def build_category(key, label, path, recs, recent30, extra=""):
     body = f"""
 <h1>{T.esc(label)} recalls</h1>
 {stats}
+{chart_card(f"{label} recalls by month", svg_bars(monthly_pairs(recs)),
+            "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.")}
 <div class="card"><h2>Latest {T.esc(label.lower())} recalls</h2>
 {recall_rows(recs, "../", limit=100)}
 </div>
@@ -291,11 +458,21 @@ def build_category(key, label, path, recs, recent30, extra=""):
 
 def build_brand(fk, display, recs):
     agencies = ", ".join(sorted({r["agency"] for r in recs}))
+    charts = ""
+    if len(recs) >= 3:
+        charts += chart_card("Recall timeline", svg_bars(timeline_pairs(recs)),
+                             "Recalls by this firm per month (per year when the history spans more than two years), by announcement date.")
+    agency_counts = Counter(r["agency"] for r in recs)
+    if len(agency_counts) > 1:
+        charts += chart_card("Recalls by agency",
+                             svg_hbars(sorted(agency_counts.items(), key=lambda kv: -kv[1])),
+                             "The agencies whose feeds carry this firm's recalls.")
     body = f"""
 <h1>Recalls by {T.esc(display)}</h1>
 <p><strong>{len(recs)}</strong> recalls by this firm appear in our records
 ({T.esc(agencies)}), newest first. This page groups spelling variants of
 the firm's name as published by the agencies.</p>
+{charts}
 <div class="card">{recall_rows(recs, "../../")}</div>
 """
     emit(f"brands/{fk}/", f"{display} recalls — full recall history | RecallWire",

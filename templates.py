@@ -52,6 +52,16 @@ pre.codes{white-space:pre-wrap;word-break:break-word;background:#f6f8fa;
 border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:13px}
 a.official{display:inline-block;background:var(--acc);color:#fff;border-radius:6px;
 padding:8px 14px;font-weight:600}
+.badges{display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 10px}
+.badge{display:inline-block;font-weight:700;font-size:13px;border-radius:999px;
+padding:3px 11px;border:1px solid var(--line);background:#eef2f7;color:var(--ink)}
+.badge.b-red{background:#fdeceb;color:#8f1d17;border-color:#e5a49e}
+.badge.b-org{background:#fdeeda;color:#8a4a08;border-color:#e8c194}
+.badge.b-amb{background:#fdf3d7;color:#6e5200;border-color:#e3cf8a}
+.badge.b-dark{background:#1a2332;color:#fff;border-color:#1a2332}
+.badge.b-mut{background:#eef2f7;color:var(--mut)}
+.actionbox{border-left:5px solid var(--red)}
+.chart{width:100%;height:auto;display:block}
 .tool input[type=text],.tool select{width:100%;padding:10px;font-size:16px;
 border:1px solid var(--line);border-radius:6px;margin:6px 0;background:#fff;color:var(--ink)}
 .tool .row{display:flex;gap:10px;flex-wrap:wrap}
