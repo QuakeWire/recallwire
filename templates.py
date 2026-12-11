@@ -65,8 +65,8 @@ td.n,th.n{text-align:right}
 .sw{display:inline-block;width:12px;height:12px;border-radius:3px;
 margin:0 4px 0 12px;vertical-align:-1px;border:1px solid var(--line)}
 .chart{width:100%;height:auto;display:block}
-.card.ychart{padding:10px 12px 8px}
-.card.ychart h2{margin:0 0 4px;text-align:center}
+.card.ychart,.card.mchart{padding:10px 12px 8px}
+.card.ychart h2,.card.mchart h2{margin:0 0 4px;text-align:center}
 .tool input[type=text],.tool select{width:100%;padding:10px;font-size:16px;
 border:1px solid var(--line);border-radius:6px;margin:6px 0;background:#fff;color:var(--ink)}
 .tool .row{display:flex;gap:10px;flex-wrap:wrap}

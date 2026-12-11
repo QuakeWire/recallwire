@@ -302,8 +302,9 @@ the list.</p>
 Inspection Service, the CPSC and NHTSA, collected automatically from the
 agencies' own data feeds and republished exactly as announced.</p>
 {stats}
-{chart_card("Recalls by month", svg_bars(monthly_pairs(recalls)),
-            "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.")}
+{chart_card("Recalls by Month", svg_bars(monthly_pairs(recalls)),
+            "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.",
+            cls="mchart")}
 {record_card}
 <div class="card"><h2>Check your stuff</h2>
 <p>Is your car, your food or a product in your home recalled? Use the
@@ -458,8 +459,9 @@ def build_category(key, label, path, recs, recent30, extra=""):
     body = f"""
 <h1>{T.esc(label)} recalls</h1>
 {stats}
-{chart_card(f"{label} recalls by month", svg_bars(monthly_pairs(recs)),
-            "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.")}
+{chart_card(f"{label} Recalls by Month", svg_bars(monthly_pairs(recs)),
+            "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.",
+            cls="mchart")}
 <div class="card"><h2>Latest {T.esc(label.lower())} recalls</h2>
 {recall_rows(recs, "../", limit=100)}
 </div>
