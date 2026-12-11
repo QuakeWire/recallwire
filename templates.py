@@ -44,8 +44,9 @@ padding:1px 7px;background:#eef2f7;color:var(--ink);white-space:nowrap}
 .stats+.card{margin-top:4px}
 h1.ctr{text-align:center}
 .stat{background:#fff;border:1px solid var(--line);border-radius:8px;
-padding:10px 16px;flex:1 1 150px;min-width:0;max-width:230px;text-align:center}
-.stat .n{font-size:26px;font-weight:700}.stat .l{font-size:14px;color:#3d4859}
+padding:6px 14px;flex:1 1 150px;min-width:0;max-width:230px;text-align:center}
+.stat .n{font-size:28px;font-weight:700;color:#0a2f5a;line-height:1.2}
+.stat .l{font-size:16px;color:#0a2f5a;line-height:1.25}
 h1.date{text-align:center;white-space:nowrap;font-size:20px}
 .small{font-size:13px;color:var(--mut)}
 ul.events{list-style:none;padding:0;margin:0}
