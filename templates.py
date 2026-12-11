@@ -8,7 +8,7 @@ NOTICE = ("RecallWire republishes official US government recall data. "
           "Always confirm details on the agency page before acting.")
 
 CSS = """
-:root{--ink:#1a2332;--mut:#5a6a7f;--line:#d8dee7;--bg:#f7f9fb;--card:#fff;
+:root{--ink:#1a2332;--mut:#5a6a7f;--line:#d8dee7;--bg:#dbeafe;--card:#fff;
 --red:#b3261e;--org:#c2570a;--amb:#9a6b00;--grn:#1e7a34;--acc:#0b5394}
 *{box-sizing:border-box}
 body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
