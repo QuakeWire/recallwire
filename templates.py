@@ -1,6 +1,9 @@
 """Shared HTML chrome: page shell, header, footer, and the standing
-republication notice. No JavaScript, no external assets — every page is
-fully self-contained so it renders identically on any static host.
+republication notice. No external assets — every page is fully
+self-contained so it renders identically on any static host. The one
+script is the inline service-worker registration that makes the site
+installable as a PWA (see build.py, which emits manifest.webmanifest
+and sw.js at the site root).
 """
 import html
 
@@ -95,6 +98,10 @@ def page(title, description, root, body, build_stamp):
 <meta charset="utf-8">
 <meta name="google-site-verification" content="xTULcnlPqGo3xHbw3g9k3xdakJszCUafPNbWkm2Rk4k">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="{root}manifest.webmanifest">
+<meta name="theme-color" content="#0a2f5a">
+<link rel="icon" type="image/png" sizes="192x192" href="{root}icons/icon-192.png">
+<link rel="apple-touch-icon" href="{root}icons/apple-touch-icon.png">
 <title>{esc(title)}</title>
 <meta name="description" content="{esc(description)}">
 <style>{CSS}</style>
@@ -134,6 +141,7 @@ medical or legal advice; the remedy text on each page is the agency's own
 wording.</p>
 <p class="small">Page generated {esc(build_stamp)} UTC. Data refreshes automatically.</p>
 </div></footer>
+<script>if("serviceWorker" in navigator){{window.addEventListener("load",function(){{navigator.serviceWorker.register("{root}sw.js").catch(function(){{}});}});}}</script>
 </body>
 </html>
 """
