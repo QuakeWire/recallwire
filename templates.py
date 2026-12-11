@@ -8,7 +8,7 @@ NOTICE = ("RecallWire republishes official US government recall data. "
           "Always confirm details on the agency page before acting.")
 
 CSS = """
-:root{--ink:#1a2332;--mut:#5a6a7f;--line:#d8dee7;--bg:#dbeafe;--card:#fff;
+:root{--ink:#1a2332;--mut:#5a6a7f;--line:#d8dee7;--bg:#e8f1fe;--card:#fff;
 --red:#b3261e;--org:#c2570a;--amb:#9a6b00;--grn:#1e7a34;--acc:#0b5394}
 *{box-sizing:border-box}
 body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
@@ -45,7 +45,8 @@ padding:1px 7px;background:#eef2f7;color:var(--ink);white-space:nowrap}
 h1.ctr{text-align:center}
 .stat{background:#fff;border:1px solid var(--line);border-radius:8px;
 padding:10px 16px;flex:1 1 150px;min-width:0;max-width:230px;text-align:center}
-.stat .n{font-size:24px;font-weight:700}.stat .l{font-size:12px;color:var(--mut)}
+.stat .n{font-size:26px;font-weight:700}.stat .l{font-size:14px;color:#3d4859}
+h1.date{text-align:center;white-space:nowrap;font-size:20px}
 .small{font-size:13px;color:var(--mut)}
 ul.events{list-style:none;padding:0;margin:0}
 ul.events li{padding:7px 0;border-bottom:1px solid var(--line)}

@@ -297,7 +297,7 @@ the list.</p>
          (f"{recent30:,}", "Announced in the last 30 days")]
         + [(f"{len(by_cat[k]):,}", f"{label} recalls") for k, label, _ in CATEGORIES])
     body = f"""
-<h1>Recalls today — {fmt_day(TODAY)}</h1>
+<h1 class="date">Recalls today — {TODAY.strftime("%B")} {TODAY.day}, {TODAY.year}</h1>
 <p>Every US recall published by the FDA, the USDA Food Safety and
 Inspection Service, the CPSC and NHTSA, collected automatically from the
 agencies' own data feeds and republished exactly as announced.</p>
