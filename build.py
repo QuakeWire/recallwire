@@ -133,6 +133,9 @@ def svg_bars(pairs, color="#0b5394"):
     n = len(pairs)
     slot = W / n
     bw = min(46, slot * 0.62)
+    step = 1
+    while slot * step < 34:
+        step += 1
     parts = [f'<svg class="chart" viewBox="0 0 {W} {H}" role="img" aria-label="Bar chart">',
              f'<line x1="0" y1="{base}" x2="{W}" y2="{base}" stroke="#d8dee7" stroke-width="1"/>']
     for i, (label, v) in enumerate(pairs):
@@ -141,10 +144,11 @@ def svg_bars(pairs, color="#0b5394"):
         y = base - h
         parts.append(f'<rect x="{x:.0f}" y="{y:.0f}" width="{bw:.0f}" height="{h:.0f}" '
                      f'fill="{color}"><title>{T.esc(label)}: {v:,}</title></rect>')
-        parts.append(f'<text x="{x + bw / 2:.0f}" y="{y - 5:.0f}" font-size="12" '
-                     f'text-anchor="middle" fill="#1a2332">{v:,}</text>')
-        parts.append(f'<text x="{i * slot + slot / 2:.0f}" y="{base + 17}" font-size="11" '
-                     f'text-anchor="middle" fill="#5a6a7f">{T.esc(label)}</text>')
+        if i % step == 0:
+            parts.append(f'<text x="{x + bw / 2:.0f}" y="{y - 5:.0f}" font-size="12" '
+                         f'text-anchor="middle" fill="#1a2332">{v:,}</text>')
+            parts.append(f'<text x="{i * slot + slot / 2:.0f}" y="{base + 17}" font-size="11" '
+                         f'text-anchor="middle" fill="#5a6a7f">{T.esc(label)}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
@@ -198,12 +202,13 @@ def timeline_pairs(records):
     if not months:
         return []
     keys = sorted(months)
-    if len(keys) > 24:
+    first, last = keys[0], keys[-1]
+    span = (int(last[:4]) - int(first[:4])) * 12 + (int(last[5:7]) - int(first[5:7])) + 1
+    if len(keys) > 24 or span > 24:
         years = Counter()
         for k, c in months.items():
             years[k[:4]] += c
         return [(y, years[y]) for y in sorted(years)]
-    first, last = keys[0], keys[-1]
     y, m = int(first[:4]), int(first[5:7])
     ey, em = int(last[:4]), int(last[5:7])
     out = []
