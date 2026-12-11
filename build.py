@@ -145,10 +145,10 @@ def svg_bars(pairs, color="#0b5394"):
         parts.append(f'<rect x="{x:.0f}" y="{y:.0f}" width="{bw:.0f}" height="{h:.0f}" '
                      f'fill="{color}"><title>{T.esc(label)}: {v:,}</title></rect>')
         if i % step == 0:
-            parts.append(f'<text x="{x + bw / 2:.0f}" y="{y - 5:.0f}" font-size="12" '
-                         f'text-anchor="middle" fill="#1a2332">{v:,}</text>')
-            parts.append(f'<text x="{i * slot + slot / 2:.0f}" y="{base + 17}" font-size="11" '
-                         f'text-anchor="middle" fill="#5a6a7f">{T.esc(label)}</text>')
+            parts.append(f'<text x="{x + bw / 2:.0f}" y="{y - 5:.0f}" font-size="13" '
+                         f'text-anchor="middle" fill="#0b5394">{v:,}</text>')
+            parts.append(f'<text x="{i * slot + slot / 2:.0f}" y="{base + 17}" font-size="12" '
+                         f'text-anchor="middle" fill="#0b5394">{T.esc(label)}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
@@ -196,30 +196,14 @@ def monthly_pairs(records, months=12):
     return out
 
 
-def timeline_pairs(records):
-    """A brand's recall timeline: monthly bars, or yearly when the span is long."""
-    months = Counter((r["date"] or "")[:7] for r in records if r["date"])
-    if not months:
+def timeline_pairs(records, year_min, year_max):
+    """A brand's recall timeline: one bar per year across the site's full
+    year range (2010-2026 today), zero-filled so every brand shares the
+    same axis and every year carries its count."""
+    years = Counter(int(r["date"][:4]) for r in records if r["date"])
+    if not years:
         return []
-    keys = sorted(months)
-    first, last = keys[0], keys[-1]
-    span = (int(last[:4]) - int(first[:4])) * 12 + (int(last[5:7]) - int(first[5:7])) + 1
-    if len(keys) > 24 or span > 24:
-        years = Counter()
-        for k, c in months.items():
-            years[k[:4]] += c
-        return [(y, years[y]) for y in sorted(years)]
-    y, m = int(first[:4]), int(first[5:7])
-    ey, em = int(last[:4]), int(last[5:7])
-    out = []
-    while (y, m) <= (ey, em):
-        key = f"{y:04d}-{m:02d}"
-        label = datetime(y, m, 1).strftime("%b") + (f" '{str(y)[2:]}" if m == 1 or not out else "")
-        out.append((label, months.get(key, 0)))
-        m += 1
-        if m == 13:
-            m, y = 1, y + 1
-    return out
+    return [(str(y), years.get(y, 0)) for y in range(year_min, year_max + 1)]
 
 
 def chart_card(title, chart, note):
@@ -484,12 +468,13 @@ def build_category(key, label, path, recs, recent30, extra=""):
          f"{len(recs)} in our records, newest first.", body, "category_hub")
 
 
-def build_brand(fk, display, recs):
+def build_brand(fk, display, recs, year_min, year_max):
     agencies = ", ".join(sorted({r["agency"] for r in recs}))
     charts = ""
     if len(recs) >= 3:
-        charts += chart_card("Recall timeline", svg_bars(timeline_pairs(recs)),
-                             "Recalls by this firm per month (per year when the history spans more than two years), by announcement date.")
+        charts += chart_card("Recall timeline", svg_bars(timeline_pairs(recs, year_min, year_max)),
+                             f"One bar per year, {year_min}–{year_max}, by announcement date; "
+                             "a year marked 0 had no recalls by this firm in our records.")
     agency_counts = Counter(r["agency"] for r in recs)
     if len(agency_counts) > 1:
         charts += chart_card("Recalls by agency",
@@ -1154,10 +1139,12 @@ def main():
                      + "\n".join(lis) + "</ul></div>")
         build_category(key, label, path, recs, r30, extra=extra)
 
+    all_years = [int(r["date"][:4]) for r in recalls if r["date"]]
+    year_min, year_max = min(all_years), max(all_years)
     firm_list = []
     for fk, recs in by_firm.items():
         display = firm_names[fk].most_common(1)[0][0]
-        build_brand(fk, display, recs)
+        build_brand(fk, display, recs, year_min, year_max)
         firm_list.append((fk, display, len(recs)))
     build_brands_index(sorted(firm_list, key=lambda x: -x[2]))
 
