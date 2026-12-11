@@ -206,11 +206,13 @@ def timeline_pairs(records, year_min, year_max):
     return [(str(y), years.get(y, 0)) for y in range(year_min, year_max + 1)]
 
 
-def chart_card(title, chart, note):
+def chart_card(title, chart, note, cls=""):
     if not chart:
         return ""
-    return (f'<div class="card"><h2>{T.esc(title)}</h2>{chart}'
-            f'<p class="small">{T.esc(note)}</p></div>')
+    note_html = f'<p class="small">{T.esc(note)}</p>' if note else ""
+    cls_attr = f" {cls}" if cls else ""
+    return (f'<div class="card{cls_attr}"><h2>{T.esc(title)}</h2>{chart}'
+            f'{note_html}</div>')
 
 
 # ---------- risk badges and the action box ----------
@@ -472,9 +474,8 @@ def build_brand(fk, display, recs, year_min, year_max):
     agencies = ", ".join(sorted({r["agency"] for r in recs}))
     charts = ""
     if len(recs) >= 3:
-        charts += chart_card("Recall timeline", svg_bars(timeline_pairs(recs, year_min, year_max)),
-                             f"One bar per year, {year_min}–{year_max}, by announcement date; "
-                             "a year marked 0 had no recalls by this firm in our records.")
+        charts += chart_card("Recall by Year", svg_bars(timeline_pairs(recs, year_min, year_max)),
+                             "", cls="ychart")
     agency_counts = Counter(r["agency"] for r in recs)
     if len(agency_counts) > 1:
         charts += chart_card("Recalls by agency",
