@@ -115,8 +115,8 @@ def recall_rows(records, root, limit=None, show_date=True):
 
 
 def stats_block(pairs):
-    cells = "".join(f'<div class="stat"><div class="n">{n}</div>'
-                    f'<div class="l">{T.esc(label)}</div></div>' for n, label in pairs)
+    cells = "".join(f'<div class="stat"><div class="l">{T.esc(label)}</div>'
+                    f'<div class="n">{n}</div></div>' for n, label in pairs)
     return f'<div class="stats">{cells}</div>'
 
 
@@ -457,7 +457,7 @@ def build_category(key, label, path, recs, recent30, extra=""):
     stats = stats_block([(f"{len(recs):,}", f"{label} recalls in our records"),
                          (f"{recent30:,}", "Announced in the last 30 days")])
     body = f"""
-<h1>{T.esc(label)} recalls</h1>
+<h1 class="ctr">{T.esc(label)} recalls</h1>
 {stats}
 {chart_card(f"{label} Recalls by Month", svg_bars(monthly_pairs(recs)),
             "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.",

@@ -40,9 +40,11 @@ padding:1px 7px;background:#eef2f7;color:var(--ink);white-space:nowrap}
 .agency.CPSC{background:#fdf3d7;color:var(--amb)}
 .agency.NHTSA{background:#fdeeda;color:var(--org)}
 .cls1{color:var(--red);font-weight:700}.cls2{color:var(--org);font-weight:700}
-.stats{display:flex;flex-wrap:wrap;gap:12px}
+.stats{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+.stats+.card{margin-top:4px}
+h1.ctr{text-align:center}
 .stat{background:#fff;border:1px solid var(--line);border-radius:8px;
-padding:10px 16px;min-width:150px}
+padding:10px 16px;flex:1 1 150px;min-width:0;max-width:230px;text-align:center}
 .stat .n{font-size:24px;font-weight:700}.stat .l{font-size:12px;color:var(--mut)}
 .small{font-size:13px;color:var(--mut)}
 ul.events{list-style:none;padding:0;margin:0}
