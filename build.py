@@ -1272,6 +1272,11 @@ agency, and it gives no medical or legal advice. The "what to do" text
 on each page is the agency's own published remedy. Always confirm
 details on the official agency page before acting: each recall page
 links to it.</p>
+<h2>Privacy</h2>
+<p>This site uses Google Analytics to measure traffic in aggregate.
+Google Analytics sets cookies in your browser to count visits and see
+which pages are read. It does not identify individual visitors to us,
+and this site collects no names, accounts or contact details.</p>
 </div>
 """
     emit("about/", "About RecallWire — data sources and method",
@@ -1285,6 +1290,7 @@ links to it.</p>
 def main():
     with open(CONFIG_PATH, encoding="utf-8") as fh:
         cfg = json.load(fh)
+    T.GA_ID = cfg.get("ga_id", "") or ""
     base_url = cfg.get("base_url", "").rstrip("/")
     with open(STORE_PATH, encoding="utf-8") as fh:
         store = json.load(fh)

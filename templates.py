@@ -7,6 +7,28 @@ and sw.js at the site root).
 """
 import html
 
+# Google Analytics 4 measurement ID. build.py sets this from the
+# "ga_id" value in config.json at startup; empty means no tracking
+# snippet is emitted on any page.
+GA_ID = ""
+
+
+def ga_snippet():
+    if not GA_ID:
+        return ""
+    return f"""
+<!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id={GA_ID}"></script>
+<script>window.dataLayer = window.dataLayer || []; function gtag(){{dataLayer.push(arguments);}} gtag('js', new Date()); gtag('config', '{GA_ID}');</script>"""
+
+
+def ga_note():
+    if not GA_ID:
+        return ""
+    return ('<p class="small">This site uses Google Analytics, which '
+            'sets cookies, to measure traffic in aggregate.</p>\n')
+
+
 NOTICE = ("RecallWire republishes official US government recall data. "
           "Always confirm details on the agency page before acting.")
 
@@ -105,6 +127,7 @@ def page(title, description, root, body, build_stamp):
 <title>{esc(title)}</title>
 <meta name="description" content="{esc(description)}">
 <style>{CSS}</style>
+{ga_snippet()}
 </head>
 <body>
 <header class="site"><div class="wrap">
@@ -140,7 +163,7 @@ reproduced exactly as the agencies published them; if a feed did not
 publish a figure, this site does not invent one. RecallWire gives no
 medical or legal advice; the remedy text on each page is the agency's own
 wording.</p>
-<p class="small">Page generated {esc(build_stamp)} UTC. Data refreshes automatically.</p>
+{ga_note()}<p class="small">Page generated {esc(build_stamp)} UTC. Data refreshes automatically.</p>
 </div></footer>
 <script>if("serviceWorker" in navigator){{window.addEventListener("load",function(){{navigator.serviceWorker.register("{root}sw.js").catch(function(){{}});}});}}</script>
 </body>
