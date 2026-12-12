@@ -122,6 +122,7 @@ def page(title, description, root, body, build_stamp):
 <a href="{root}brands/index.html">Brands</a>
 <a href="{root}states/index.html">States</a>
 <a href="{root}history/index.html">History</a>
+<a href="{root}articles/index.html">Articles</a>
 <a href="{root}about/index.html">About &amp; sources</a>
 </nav>
 </div></header>

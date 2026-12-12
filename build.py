@@ -11,6 +11,7 @@ Page types (Phase 1):
   * Weekly roundup pages          /weeks/<YYYY>-w<WW>/
   * Archive index                 /archive/
   * Largest recalls in history    /history/, /history/<slug>/
+  * Articles (editorial guides)   /articles/, /articles/<slug>/
   * About & sources               /about/
   * sitemap.xml (+ index if >45k URLs), robots.txt, 404.html
 
@@ -33,6 +34,7 @@ import util  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 STORE_PATH = os.path.join(HERE, "data", "store.json")
 CONFIG_PATH = os.path.join(HERE, "config.json")
+ARTICLES_DIR = os.path.join(HERE, "articles")
 DIST = os.path.join(HERE, "dist")
 STATIC = os.path.join(HERE, "static")
 
@@ -400,7 +402,7 @@ def action_box(r):
 
 # ---------- page builders ----------
 
-def build_home(recalls, by_cat, recent30):
+def build_home(recalls, by_cat, recent30, articles=()):
     latest = recalls[:25]
     top1 = None
     for r in recalls:
@@ -417,6 +419,13 @@ def build_home(recalls, by_cat, recent30):
 announced {fmt_date(r['date'])}. See how it compares with the rest of
 the list.</p>
 <p><a class="official" href="largest/index.html">The largest recalls in history →</a></p></div>
+"""
+    articles_card = ""
+    if articles:
+        articles_card = f"""
+<div class="card"><h2>Latest articles</h2>
+{article_rows(articles, "", limit=3)}
+<p><a href="articles/index.html">All articles →</a></p></div>
 """
     stats = stats_block(
         [(f"{len(recalls):,}", "Recalls in our records"),
@@ -443,6 +452,7 @@ see every NHTSA campaign that covers it.</p>
 the ten biggest recalls ever, ranked by scale, with the figures as the
 agencies published them.</p>
 <p><a href="history/index.html">The ten largest recalls in history →</a></p></div>
+{articles_card}
 <div class="card"><h2>Latest recalls</h2>
 {recall_rows(latest, "")}
 <p><a href="days/today/index.html">All recalls announced today →</a></p></div>
@@ -1068,6 +1078,88 @@ campaign that covers it in our records.</p>
          "recall campaigns.", body, "search_page", freq="weekly")
 
 
+# ---------- articles (editorial guides) ----------
+
+def load_articles():
+    """Read articles/*.json into a list, newest first.
+
+    Each file is one article: {slug, title, date (YYYY-MM-DD), excerpt,
+    sources: [url, ...], body_html}. body_html is an HTML fragment that
+    may use %%ROOT%% as the path back to the site root (the same
+    convention as the search page script). An article missing a
+    required field is skipped with a warning, never guessed at.
+    """
+    out = []
+    if not os.path.isdir(ARTICLES_DIR):
+        return out
+    for name in sorted(os.listdir(ARTICLES_DIR)):
+        if not name.endswith(".json"):
+            continue
+        with open(os.path.join(ARTICLES_DIR, name), encoding="utf-8") as fh:
+            a = json.load(fh)
+        if not all(a.get(k) for k in ("slug", "title", "date", "body_html")):
+            print(f"WARNING: skipping article {name}: missing required field")
+            continue
+        out.append(a)
+    out.sort(key=lambda a: (a["date"], a["slug"]), reverse=True)
+    return out
+
+
+def article_rows(articles, root, limit=None):
+    items = []
+    for a in articles[:limit]:
+        items.append(
+            f'<li><strong><a href="{root}articles/{T.esc(a["slug"])}/index.html">'
+            f'{T.esc(a["title"])}</a></strong><br>'
+            f'<span class="small">{fmt_date(a["date"])}</span><br>'
+            f'{T.esc(a.get("excerpt") or "")}</li>')
+    if not items:
+        return '<ul class="events"><li>No articles yet.</li></ul>'
+    return '<ul class="events">' + "\n".join(items) + "</ul>"
+
+
+def build_articles(articles):
+    """The /articles/ section: an index plus one page per article.
+    Separate from /history/ (the famous-recall stories); these are
+    original how-to guides and explainers."""
+    for a in articles:
+        rel_dir = f'articles/{a["slug"]}/'
+        root = "../" * rel_dir.count("/")
+        body_html = (a["body_html"] or "").replace("%%ROOT%%", root)
+        srcs = "".join(
+            f'<li><a href="{T.esc(u)}" rel="noopener">{T.esc(u)}</a></li>'
+            for u in a.get("sources") or [])
+        sources_card = ""
+        if srcs:
+            sources_card = (f'<div class="card"><h2>Sources</h2>'
+                            f'<ul class="events">{srcs}</ul></div>')
+        body = f"""
+<h1>{T.esc(a['title'])}</h1>
+<p class="small">Published {fmt_date(a['date'])} · RecallWire articles</p>
+{body_html}
+{sources_card}
+<p><a href="../index.html">← All articles</a></p>
+{T.notice_box()}
+"""
+        emit(rel_dir, f"{a['title']} | RecallWire",
+             a.get("excerpt") or a["title"], body, "article_page",
+             lastmod=a["date"], freq="monthly")
+    body = f"""
+<h1>Articles</h1>
+<p>Guides and explainers from RecallWire: how the recall system works,
+how to check the things you own, and what to do when something you have
+is recalled. Every figure and every step in these articles comes from
+the official agency sources listed at the foot of each one.</p>
+<div class="card">{article_rows(articles, "../")}</div>
+{T.notice_box()}
+"""
+    emit("articles/", "Articles — recall guides and explainers | RecallWire",
+         "RecallWire articles: how recalls work, how to check your car, "
+         "food and products for open recalls, and what to do when "
+         "something is recalled — sourced from the official agencies.",
+         body, "articles_index", freq="weekly")
+
+
 def build_history():
     """The /history/ section: a hub ranking the largest recalls in
     history and one page per recall. All content comes from
@@ -1243,7 +1335,8 @@ def main():
         shutil.copytree(STATIC, DIST, dirs_exist_ok=True)
 
     recent30 = sum(1 for r in recalls if (r["date"] or "") >= cutoff30)
-    build_home(recalls, by_cat, recent30)
+    articles = load_articles()
+    build_home(recalls, by_cat, recent30, articles)
 
     for r in recalls:
         build_recall_page(r, by_firm, by_triple)
@@ -1307,6 +1400,7 @@ def main():
     build_archive(week_list, day_list[:60])
 
     build_history()
+    build_articles(articles)
     build_about()
     build_search(recalls, by_triple)
     build_largest(recalls, by_firm)
