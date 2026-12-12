@@ -1345,6 +1345,8 @@ def main():
               + "\n".join(index_items) + "\n</sitemapindex>\n")
         n_maps = len(chunks)
     write("robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: {base_url}/sitemap.xml\n")
+    # CNAME: GitHub Pages custom domain = host of base_url
+    write("CNAME", base_url.split("://", 1)[-1].split("/")[0] + "\n")
 
     # PWA: web app manifest + service worker (cache version is unique to
     # this build, so each deploy replaces the previous worker's caches).
