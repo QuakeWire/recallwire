@@ -13,7 +13,7 @@ Page types (Phase 1):
   * Largest recalls in history    /history/, /history/<slug>/
   * Articles (editorial guides)   /articles/, /articles/<slug>/
   * About & sources               /about/
-  * sitemap.xml (+ index if >45k URLs), robots.txt, 404.html
+  * sitemap.xml (index of section sitemaps), robots.txt, 404.html
 
 Every figure on every page comes from the stored feed data. Fields a
 feed did not publish are omitted, never estimated. Internal links are
@@ -1418,8 +1418,9 @@ def main():
                              STAMP))
     counts["not_found"] = 1
 
-    # sitemap.xml (+ chunked index when the URL count passes the
-    # 50,000-URL sitemap protocol limit)
+    # Section sitemaps under the sitemap.xml index, so Search Console
+    # reports indexing per section (core / brands / recalls / vehicles /
+    # archive) instead of one blended number. No page URLs change.
     def urlset(entries):
         items = []
         for path, lastmod, freq in entries:
@@ -1430,20 +1431,46 @@ def main():
                 '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
                 + "\n".join(items) + "\n</urlset>\n")
 
-    if len(sitemap) <= 45000:
-        write("sitemap.xml", urlset(sitemap))
-        n_maps = 1
-    else:
-        chunks = [sitemap[i:i + 45000] for i in range(0, len(sitemap), 45000)]
-        index_items = []
-        for i, chunk in enumerate(chunks, 1):
-            write(f"sitemap-{i}.xml", urlset(chunk))
-            index_items.append(f"<sitemap><loc>{base_url}/sitemap-{i}.xml</loc>"
-                               f"<lastmod>{TODAY.isoformat()}</lastmod></sitemap>")
-        write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n'
-              '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-              + "\n".join(index_items) + "\n</sitemapindex>\n")
-        n_maps = len(chunks)
+    def sitemap_section(path):
+        seg = path.split("/", 1)[0]
+        if seg in ("vehicles", "recalls", "brands"):
+            return seg
+        if seg in ("weeks", "days"):
+            return "archive"
+        return "core"  # home, category hubs, states/, history/, articles/,
+                       # largest/, the archive/ hub page, search/, about/
+
+    # dedupe by path (first occurrence wins): the vehicle data contains
+    # slug collisions that put a few URLs in the list twice; each URL
+    # must appear exactly once across the section files
+    seen = set()
+    sections = {}
+    for entry in sitemap:
+        if entry[0] in seen:
+            continue
+        seen.add(entry[0])
+        sections.setdefault(sitemap_section(entry[0]), []).append(entry)
+    index_items = []
+    n_maps = 0
+    for name in ("core", "brands", "recalls", "vehicles", "archive"):
+        entries = sections.get(name, [])
+        if not entries:
+            continue
+        # split a section if it ever passes the 50,000-URL protocol limit
+        chunks = [entries[i:i + 50000]
+                  for i in range(0, len(entries), 50000)]
+        for j, chunk in enumerate(chunks, 1):
+            fname = (f"sitemap-{name}.xml" if len(chunks) == 1
+                     else f"sitemap-{name}-{j}.xml")
+            write(fname, urlset(chunk))
+            index_items.append(f"<sitemap><loc>{base_url}/{fname}</loc>"
+                               f"<lastmod>{TODAY.isoformat()}</lastmod>"
+                               "</sitemap>")
+            n_maps += 1
+        print(f"  sitemap section {name}: {len(entries)} URLs")
+    write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n'
+          '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+          + "\n".join(index_items) + "\n</sitemapindex>\n")
     write("robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: {base_url}/sitemap.xml\n")
     # CNAME: GitHub Pages custom domain = host of base_url
     write("CNAME", base_url.split("://", 1)[-1].split("/")[0] + "\n")
@@ -1453,7 +1480,7 @@ def main():
     write("manifest.webmanifest", json.dumps(MANIFEST, indent=2) + "\n")
     write("sw.js", SW_JS.replace("__VERSION__", PWA_VERSION))
 
-    total = sum(counts.values()) + 1 + n_maps  # + robots.txt + sitemap file(s)
+    total = sum(counts.values()) + 2 + n_maps  # + robots.txt + sitemap index + section sitemaps
     print("Build complete:", dict(counts), "| sitemap URLs:", len(sitemap),
           "| sitemap files:", n_maps, "| pages+files:", total)
 
