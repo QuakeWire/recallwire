@@ -1277,6 +1277,8 @@ links to it.</p>
 Google Analytics sets cookies in your browser to count visits and see
 which pages are read. It does not identify individual visitors to us,
 and this site collects no names, accounts or contact details.</p>
+<p>Edited by Morgan Hill, a freelance writer with a B.S. in Biology
+(University of Virginia / Virginia Commonwealth University).</p>
 </div>
 """
     emit("about/", "About RecallWire — data sources and method",
