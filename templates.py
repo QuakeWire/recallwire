@@ -39,6 +39,7 @@ CSS = """
 body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
 color:var(--ink);background:var(--bg);line-height:1.5}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+a{overflow-wrap:break-word}
 header.site{background:#3d1428;color:#fff;padding:14px 16px}
 header.site .wrap,main,footer.site .wrap{max-width:960px;margin:0 auto}
 header.site a{color:#fff}
