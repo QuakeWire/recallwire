@@ -42,6 +42,11 @@ NOW = datetime.now(timezone.utc)
 STAMP = NOW.strftime("%Y-%m-%d %H:%M")
 TODAY = NOW.date()
 
+# "Data as of" freshness label: the date the stored data was last
+# collected from the agency feeds (store meta last_collect), set in
+# main() before any page is built. Falls back to the build date.
+DATA_AS_OF = TODAY.strftime("%B %-d, %Y")
+
 CATEGORIES = [
     ("food", "Food", "food"),
     ("medicine", "Medicine & Devices", "medicine"),
@@ -402,6 +407,45 @@ def action_box(r):
 
 # ---------- page builders ----------
 
+# Homepage vehicle picker: the same year/make/model mechanism as the
+# search page, driven by the same build-generated vehicles-index.json.
+# Picking a model routes the visitor to that vehicle's YMM page.
+HOME_VEHICLE_SCRIPT = """
+<script>
+let HV = null;
+function hvEsc(s){return String(s == null ? "" : s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+const hvY = document.getElementById('hvy'), hvM = document.getElementById('hvm'),
+  hvD = document.getElementById('hvd'), hvOut = document.getElementById('hvresults'),
+  hvSt = document.getElementById('hvstatus');
+function hvFill(sel, items, placeholder){ sel.innerHTML = '<option value="">' + placeholder +
+  '</option>' + items.map(v => '<option value="' + hvEsc(v) + '">' + hvEsc(v) + '</option>').join("");
+  sel.disabled = !items.length; }
+hvY.addEventListener('change', () => { hvOut.innerHTML = ""; hvSt.textContent = "";
+  const makes = [...new Set(HV.filter(v => v[0] === hvY.value).map(v => v[1]))].sort();
+  hvFill(hvM, makes, "Make"); hvFill(hvD, [], "Model"); });
+hvM.addEventListener('change', () => { hvOut.innerHTML = ""; hvSt.textContent = "";
+  const models = [...new Set(HV.filter(v => v[0] === hvY.value && v[1] === hvM.value)
+    .map(v => v[2]))].sort();
+  hvFill(hvD, models, "Model"); });
+hvD.addEventListener('change', () => { hvOut.innerHTML = ""; hvSt.textContent = "";
+  if(!hvD.value) return;
+  const entry = HV.find(v => v[0] === hvY.value && v[1] === hvM.value && v[2] === hvD.value);
+  if(!entry) return;
+  const label = entry[0] + " " + entry[1] + " " + entry[2];
+  hvSt.innerHTML = "<strong>" + entry[3] + " NHTSA campaign" + (entry[3] === 1 ? "" : "s") +
+    "</strong> cover the " + hvEsc(label) + " in our records.";
+  hvOut.innerHTML = '<p class="go"><a class="official" href="' + entry[4] +
+    'index.html">See all ' + hvEsc(label) + ' recalls \\u2192</a></p>'; });
+fetch("vehicles-index.json").then(r => r.json()).then(veh => {
+  HV = veh;
+  hvFill(hvY, [...new Set(HV.map(v => v[0]))].sort().reverse(), "Year");
+}).catch(() => { hvSt.textContent = "The vehicle list could not be loaded. " +
+  "The search page lists every vehicle."; });
+</script>
+"""
+
+
 def build_home(recalls, by_cat, recent30, articles=()):
     latest = recalls[:25]
     top1 = None
@@ -441,12 +485,20 @@ agencies' own data feeds and republished exactly as announced.</p>
             "Recalls announced in each of the last 12 months, by the announcement dates in the agency records.",
             cls="mchart")}
 {record_card}
-<div class="card"><h2>Check your stuff</h2>
-<p>Is your car, your food or a product in your home recalled? Use the
-<a href="search/index.html"><strong>search page</strong></a> to look up any
-recall by name or brand — or pick your vehicle's year, make and model and
-see every NHTSA campaign that covers it.</p>
-<p><a class="official" href="search/index.html">Search recalls &amp; check your vehicle →</a></p></div>
+<div class="card tool"><h2>Check your stuff</h2>
+<p>Is your car, your food or a product in your home recalled? Pick your
+vehicle's year, make and model to see every NHTSA campaign that covers
+it — or use the <a href="search/index.html"><strong>search page</strong></a>
+to look up any recall by name, brand, lot code or UPC.</p>
+<div class="row">
+<select id="hvy" disabled><option value="">Year</option></select>
+<select id="hvm" disabled><option value="">Make</option></select>
+<select id="hvd" disabled><option value="">Model</option></select>
+</div>
+<p id="hvstatus"></p>
+<div id="hvresults"></div>
+<p><a class="official" href="search/index.html">Search recalls by name, brand, lot code or UPC →</a></p></div>
+{HOME_VEHICLE_SCRIPT}
 <div class="card"><h2>The stories behind the biggest recalls</h2>
 <p>From about 67 million Takata airbags to the 1982 Tylenol poisonings:
 the ten biggest recalls ever, ranked by scale, with the figures as the
@@ -508,6 +560,7 @@ def build_recall_page(r, by_firm, by_triple):
 <h1>{T.esc(r['firm'] or r['agency'])} recall {T.esc(r['number'])}</h1>
 <p>{T.agency_chip(r['agency'])} <span class="small">{fmt_date(r['date'])} ·
 {T.esc(CAT_LABEL.get(r['category'], ''))}</span></p>
+<p class="small">Data as of {T.esc(DATA_AS_OF)}.</p>
 {T.notice_box()}
 {action_box(r)}
 <div class="card"><table>{rows}</table></div>
@@ -651,11 +704,43 @@ def vehicle_key(v):
 def build_vehicle(triple, display, recs):
     year, make, model = triple
     mslug = util.slugify(make)
+    # Answer-page header: every figure is counted from this vehicle's
+    # own stored campaign records. Components are the distinct NHTSA
+    # component (hazard) values across those campaigns. The warning
+    # counts come only from the explicit flags the collector stored
+    # from NHTSA's do-not-drive / park-outside fields — never from
+    # prose — and the line is omitted when no campaign carries a flag.
+    comps = sorted({r["hazard"] for r in recs if r.get("hazard")})
+    comp_html = ""
+    if comps:
+        comp_list = ", ".join(T.esc(c.title().replace(":", ": ")) for c in comps)
+        comp_html = (f"<p><strong>Affected systems/components:</strong> "
+                     f"{comp_list}.</p>")
+    dnd = sum(1 for r in recs
+              if any("do not drive" in f for f in (r.get("flags") or [])))
+    park = sum(1 for r in recs
+               if any("Park outside" in f for f in (r.get("flags") or [])))
+    flags_html = ""
+    if dnd or park:
+        bits = []
+        if dnd:
+            bits.append(f"<strong>{dnd}</strong> with a do-not-drive warning")
+        if park:
+            bits.append(f"<strong>{park}</strong> with a park-outside warning")
+        flags_html = (f"<p>⚠ NHTSA flags {' and '.join(bits)} "
+                      f"among these campaigns.</p>")
+    header = f"""
+<div class="card"><h2>{T.esc(display)} at a glance</h2>
+<p><strong>{len(recs)} recall{'s' if len(recs) != 1 else ''} on file</strong>
+for the {T.esc(display)} in our records.</p>
+{comp_html}{flags_html}<p class="small">Data as of {T.esc(DATA_AS_OF)}.</p>
+</div>
+"""
     body = f"""
 <h1>{T.esc(display)} recalls</h1>
-<p><strong>{len(recs)}</strong> NHTSA recall campaigns cover the
-{T.esc(display)} in our records, newest first. Campaign details, the
-defect and the manufacturer's remedy are on each campaign page.</p>
+{header}
+<p>Campaign details, the defect and the manufacturer's remedy are on
+each campaign page, newest first.</p>
 <div class="card">{recall_rows(recs, "../../../")}</div>
 <p><a href="../../../vehicles/{mslug}/index.html">All {T.esc(make.title() if make.isupper() else make)} recalls →</a></p>
 """
@@ -1000,13 +1085,37 @@ Promise.all([
 ]).then(([idx, veh]) => {
   INDEX = idx; VEHICLES = veh;
   for(const r of INDEX){ r._h = (r.t + " " + r.f + " " + r.h + " " + r.p + " " + r.s +
-    " " + r.n + " " + (r.v || []).join(" ").replace(/\\|/g, " ")).toLowerCase(); }
+    " " + r.n + " " + (r.k || "") + " " + (r.v || []).join(" ").replace(/\\|/g, " ")).toLowerCase(); }
   fill(yEl, [...new Set(VEHICLES.map(v => v[0]))].sort().reverse(), "Year");
   runSearch();
 }).catch(() => { stEl.textContent = "The search index could not be loaded. " +
   "The category, brand and state pages still list every recall."; });
 </script>
 """
+
+
+CODE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:[./#-][A-Za-z0-9]+)*")
+
+
+def code_tokens(r):
+    """Identifier tokens a visitor might type from a package label:
+    lot codes, UPCs, batch/model numbers and USDA establishment
+    numbers. Extracted only from identifier text the record itself
+    stores — the products' published code_info (FDA lot/UPC data,
+    CPSC "Model:/UPC:" lines) and product item text (where FSIS
+    prints EST/P numbers). Only tokens containing a digit are kept,
+    which drops the surrounding prose; the raw code_info is far too
+    long to ship whole (some FDA lot lists run to thousands of
+    characters per record)."""
+    toks = []
+    for p in r["products"]:
+        for src in (p.get("code_info"), p.get("name")):
+            if not src:
+                continue
+            for t in CODE_TOKEN.findall(src):
+                if len(t) >= 3 and any(ch.isdigit() for ch in t):
+                    toks.append(t)
+    return " ".join(dict.fromkeys(toks))[:1000]
 
 
 def build_search(recalls, by_triple):
@@ -1029,6 +1138,7 @@ def build_search(recalls, by_triple):
             "h": r["hazard"] or "",
             "p": products,
             "s": snippet,
+            "k": code_tokens(r),
             "v": veh[:40],
             "u": recall_path(r),
         })
@@ -1062,8 +1172,11 @@ campaign that covers it in our records.</p>
 <div id="vresults"></div>
 </div>
 <div class="card tool"><h2>Search all recalls</h2>
-<p>Search by product name, brand, firm or recall number — for example
-<em>peanut butter</em>, <em>stroller</em> or a brand name.</p>
+<p>Search by product name, brand, firm or recall number — or by lot
+code, UPC or USDA establishment number (EST / P number) where the
+agency published one on the package. For example <em>peanut
+butter</em>, <em>stroller</em>, a brand name, or a lot code from a
+package label.</p>
 <input type="text" id="q" placeholder="Type to search…" autocomplete="off">
 <select id="cat">{cat_options}</select>
 <p id="status" class="small">Loading the recall index…</p>
@@ -1073,9 +1186,10 @@ campaign that covers it in our records.</p>
 {SEARCH_SCRIPT.replace("%%ROOT%%", root)}
 """
     emit("search/", "Search recalls & check your vehicle | RecallWire",
-         "Search every US food, drug, product and vehicle recall by name or "
-         "brand, and check any vehicle by year, make and model for NHTSA "
-         "recall campaigns.", body, "search_page", freq="weekly")
+         "Search every US food, drug, product and vehicle recall by name, "
+         "brand, lot code, UPC or establishment number, and check any "
+         "vehicle by year, make and model for NHTSA recall campaigns.",
+         body, "search_page", freq="weekly")
 
 
 # ---------- articles (editorial guides) ----------
@@ -1296,6 +1410,12 @@ def main():
     base_url = cfg.get("base_url", "").rstrip("/")
     with open(STORE_PATH, encoding="utf-8") as fh:
         store = json.load(fh)
+
+    global DATA_AS_OF
+    last_collect = (store.get("meta") or {}).get("last_collect") or ""
+    lc_date = util.iso_to_date(last_collect[:10]) if last_collect else None
+    if lc_date:
+        DATA_AS_OF = lc_date.strftime("%B %-d, %Y")
 
     recalls = sorted(store["recalls"].values(),
                      key=lambda r: (r["date"] or "", r["id"]), reverse=True)
