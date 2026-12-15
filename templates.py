@@ -113,7 +113,9 @@ def agency_chip(agency):
     return f'<span class="agency {cls}">{esc(agency)}</span>'
 
 
-def page(title, description, root, body, build_stamp):
+def page(title, description, root, body, build_stamp, canonical=""):
+    canonical_tag = ('<link rel="canonical" href="' + esc(canonical) + '">'
+                     if canonical else "")
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -126,6 +128,7 @@ def page(title, description, root, body, build_stamp):
 <link rel="apple-touch-icon" href="{root}icons/apple-touch-icon.png">
 <title>{esc(title)}</title>
 <meta name="description" content="{esc(description)}">
+{canonical_tag}
 <style>{CSS}</style>
 {ga_snippet()}
 </head>
