@@ -77,7 +77,7 @@ h1.date{text-align:center;white-space:nowrap;font-size:20px}
 ul.events{list-style:none;padding:0;margin:0}
 ul.events li{padding:7px 0;border-bottom:1px solid var(--line)}
 ul.events li:last-child{border-bottom:none}
-pre.codes{white-space:pre-wrap;word-break:break-word;background:#f6f8fa;
+pre.codes{white-space:pre-wrap;word-break:normal;overflow-wrap:normal;background:#f6f8fa;
 border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:13px}
 a.official{display:inline-block;background:var(--acc);color:#fff;border-radius:6px;
 padding:8px 14px;font-weight:600}
