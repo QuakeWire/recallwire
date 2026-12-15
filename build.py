@@ -350,16 +350,30 @@ def chart_card(title, chart, note, cls=""):
 
 # ---------- risk badges and the action box ----------
 
+def _hazard_is_class(hz, numeral):
+    """True when the agency classification is exactly this class.
+
+    A plain startswith("Class I") also matches "Class II" and
+    "Class III", which mislabelled every Class II recall as Class I.
+    The character after the numeral must not be another roman numeral.
+    """
+    prefix = "Class " + numeral
+    if not hz.startswith(prefix):
+        return False
+    rest = hz[len(prefix):]
+    return not rest or rest[0] not in "IVX"
+
+
 def risk_badges(r):
     """Badges built only from fields the agency itself published."""
     badges = []
     hz = r["hazard"] or ""
     if r["agency_key"] in ("fda", "fsis"):
-        if hz.startswith("Class I"):
+        if _hazard_is_class(hz, "I"):
             badges.append('<span class="badge b-red">Class I — most serious</span>')
-        elif hz.startswith("Class II"):
+        elif _hazard_is_class(hz, "II"):
             badges.append('<span class="badge b-org">Class II</span>')
-        elif hz.startswith("Class III"):
+        elif _hazard_is_class(hz, "III"):
             badges.append('<span class="badge b-amb">Class III</span>')
         elif hz.startswith("Public Health Alert"):
             badges.append('<span class="badge b-dark">Public Health Alert</span>')
@@ -543,8 +557,8 @@ def build_recall_page(r, by_firm, by_triple):
     if r["hazard"]:
         label = "Classification" if r["agency_key"] in ("fda", "fsis") else \
             ("Component" if r["agency_key"] == "nhtsa" else "Hazard")
-        cls = ' class="cls1"' if r["hazard"].startswith("Class I") else \
-            (' class="cls2"' if r["hazard"].startswith("Class II") else "")
+        cls = ' class="cls1"' if _hazard_is_class(r["hazard"], "I") else \
+            (' class="cls2"' if _hazard_is_class(r["hazard"], "II") else "")
         facts.append((label, f'<span{cls}>{T.esc(r["hazard"])}</span>'))
     if r["status"]:
         facts.append(("Status (as published)", T.esc(r["status"])))
