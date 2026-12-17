@@ -5,6 +5,14 @@ Phase 1 sources (all free, public US government data):
     (pet-food recalls are published inside the food endpoint and are
     classified into the pet category from the record's own text; openFDA
     offers no animal enforcement endpoint — probed on every run).
+  * FDA recall announcements — the same-day layer. Enforcement reports
+    lag the FDA's public announcements by about a week, so each run
+    also reads the FDA's own announcement listing (the JSON behind the
+    recalls listing page) and the announcement pages themselves.
+    Announcements from the last 30 days become preliminary records
+    (stage "announcement", no classification — the FDA has not
+    published one yet) and are replaced by the enforcement record when
+    it arrives (see prune_announcements).
   * USDA FSIS recall API — meat, poultry and processed egg recalls.
   * CPSC SaferProducts — consumer product recalls, pulled as the full
     JSON dump (filtered queries intermittently error; the dump is the
@@ -548,6 +556,398 @@ def collect_nhtsa(store):
     return {"rows": rows_seen, "campaigns": len(campaigns)}
 
 
+# ---------- FDA recall announcements (same-day layer) ----------
+
+FDA_BASE = "https://www.fda.gov"
+# The FDA's announcement listing as one JSON document — the same data
+# that populates the recalls listing page's table (the page itself is
+# script-driven; this is its official data source on the same host).
+# One request returns every announcement with its publish date,
+# company, product description and reason fields.
+FDA_ANN_JSON = FDA_BASE + "/datatables-json/recalls-market-withdrawals.json"
+ANN_WINDOW_DAYS = 30   # ingest announcements published within this window
+ANN_MERGE_DAYS = 21    # announcement <-> enforcement date tolerance
+
+_ANN_STOPWORDS = {
+    "the", "and", "for", "with", "due", "from", "that", "this", "are",
+    "was", "were", "has", "have", "been", "recall", "recalls", "recalled",
+    "issues", "issued", "voluntary", "nationwide", "select", "products",
+    "product", "because", "possible", "potential", "presence", "may",
+    "contain", "contamination", "contaminated",
+}
+
+
+def _ann_tokens(text):
+    """Distinctive word tokens used only to match an announcement to
+    the enforcement record that later covers it. Never displayed."""
+    toks = set()
+    for t in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        if len(t) >= 3 and t not in _ANN_STOPWORDS:
+            toks.add(t)
+    return toks
+
+
+def _ann_text(rec):
+    bits = [rec.get("title") or "", rec.get("reason") or ""]
+    bits += [p.get("name") or "" for p in rec.get("products") or []]
+    return " ".join(bits)
+
+
+def _firms_match(a, b):
+    """Conservative firm comparison for the announcement merge: equal
+    normalised keys, or one key's token set containing the other's
+    (so 'Flowers Foods' matches 'Flowers Foods, Inc.')."""
+    ka, kb = util.firm_key(a), util.firm_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    ta, tb = set(ka.split("-")), set(kb.split("-"))
+    return bool(ta) and bool(tb) and (ta <= tb or tb <= ta)
+
+
+def find_covering_enforcement(records, firm, date_iso, text):
+    """The enforcement (non-announcement) FDA record covering an
+    announcement with this firm/date/text, or None.
+
+    Conservative by design — a false merge deletes a real page, a
+    missed merge only leaves a temporary duplicate: the firm must
+    match, both dates must exist and sit within ANN_MERGE_DAYS, and
+    the product/description token overlap must be meaningful. Every
+    doubt resolves to None."""
+    if not firm or not date_iso:
+        return None
+    ann_date = util.iso_to_date(date_iso)
+    if ann_date is None:
+        return None
+    ann_toks = _ann_tokens(text)
+    if not ann_toks:
+        return None
+    for rec in records:
+        if rec.get("agency_key") != "fda" or rec.get("stage") == "announcement":
+            continue
+        if not _firms_match(firm, rec.get("firm")):
+            continue
+        enf_date = util.iso_to_date(rec.get("date"))
+        if enf_date is None or abs((enf_date - ann_date).days) > ANN_MERGE_DAYS:
+            continue
+        enf_toks = _ann_tokens(_ann_text(rec))
+        if not enf_toks:
+            continue
+        shared = ann_toks & enf_toks
+        if (len(shared) >= 2
+                and len(shared) >= 0.25 * min(len(ann_toks), len(enf_toks))):
+            return rec
+    return None
+
+
+def prune_announcements(store):
+    """Remove announcement-stage records an enforcement record now
+    covers. The retired page path is recorded in meta.redirects so
+    build.py can emit a redirect stub to the replacement page.
+    Returns the number pruned."""
+    records = list(store["recalls"].values())
+    redirects = store.setdefault("meta", {}).setdefault("redirects", {})
+    pruned = 0
+    for rec in records:
+        if rec.get("stage") != "announcement":
+            continue
+        cover = find_covering_enforcement(
+            records, rec.get("firm"), rec.get("date"), _ann_text(rec))
+        if cover is None:
+            continue
+        old_path = (f"recalls/{rec['agency_key']}-"
+                    f"{util.slugify(rec['number'])}/")
+        new_path = (f"recalls/{cover['agency_key']}-"
+                    f"{util.slugify(cover['number'])}/")
+        if old_path != new_path:
+            redirects[old_path] = new_path
+        del store["recalls"][rec["id"]]
+        pruned += 1
+        print(f"  FDA announcement {rec['id']} superseded by "
+              f"enforcement record {cover['id']}")
+    return pruned
+
+
+def _dd_items(dd_html):
+    """Text of each .field--item inside a summary <dd>, in order."""
+    items = []
+    for m in re.finditer(r'class="field--item"[^>]*>(.*?)</div>',
+                         dd_html, re.S):
+        text = strip_html(m.group(1))
+        if text:
+            items.append(text)
+    return items
+
+
+def _dd_fallback(dd_html, *labels):
+    """Whole-<dd> text with a leading inner field label removed."""
+    text = strip_html(dd_html)
+    if text:
+        for lab in labels:
+            if text.startswith(lab):
+                text = text[len(lab):].strip()
+    return text or None
+
+
+def parse_announcement_page(page_html, url):
+    """Parse one FDA recall announcement page into a field dict: the
+    labelled summary table (Company Announcement Date, FDA Publish
+    Date, Product Type, Reason for Announcement, Company Name, Brand
+    Name(s), Product Description) plus any product table that names a
+    UPC column. Only what the page states is transcribed; a field the
+    page does not publish stays None/[]."""
+    out = {"firm": None, "announcement_date": None, "publish_date": None,
+           "product_type": None, "reason": None, "brands": [],
+           "product_description": None, "products": [],
+           "distribution_text": None, "title": None}
+
+    m = re.search(r"<h1[^>]*>(.*?)</h1>", page_html, re.S)
+    if m:
+        out["title"] = strip_html(m.group(1))
+
+    anchor = page_html.find("Company Announcement Date")
+    if anchor >= 0:
+        start = page_html.rfind("<dl", 0, anchor)
+        end = page_html.find("</dl>", anchor)
+        block = page_html[start:end] if start >= 0 and end >= 0 else ""
+        for dt, dd in re.findall(r"<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>",
+                                 block, re.S):
+            label = (strip_html(dt) or "").rstrip(":").strip()
+            items = _dd_items(dd)
+            time_m = re.search(r'datetime="([^"]+)"', dd)
+            if label in ("Company Announcement Date", "FDA Publish Date"):
+                val = (util.parse_date(time_m.group(1)[:10]) if time_m
+                       else util.parse_date(strip_html(dd)))
+                if label == "Company Announcement Date":
+                    out["announcement_date"] = val
+                else:
+                    out["publish_date"] = val
+            elif label == "Company Name":
+                out["firm"] = items[0] if items else _dd_fallback(dd)
+            elif label == "Brand Name":
+                raw = items or [_dd_fallback(dd, "Brand Name(s)") or ""]
+                for it in raw:
+                    out["brands"] += [b.strip() for b in it.split(",")
+                                      if b.strip()]
+            elif label == "Reason for Announcement":
+                out["reason"] = (" ".join(items) if items else
+                                 _dd_fallback(dd, "Recall Reason Description"))
+            elif label == "Product Description":
+                out["product_description"] = (
+                    " ".join(items) if items
+                    else _dd_fallback(dd, "Product Description"))
+            elif label == "Product Type":
+                # The cell also carries the hazard-category term after
+                # a <br/>; the regulated product field is the first part.
+                out["product_type"] = (items[0] if items else
+                                       strip_html(dd.split("<br")[0]))
+
+    # Product tables: any table whose header row names a UPC column.
+    # Column roles come from the header text, so column order and
+    # extra columns (lot, size, ...) do not matter.
+    for table in re.findall(r"<table[^>]*>(.*?)</table>", page_html, re.S):
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", table, re.S)
+        if not rows:
+            continue
+        headers = [strip_html(c) or "" for c in
+                   re.findall(r"<th[^>]*>(.*?)</th>", rows[0], re.S)]
+        if not any("UPC" in h.upper() for h in headers):
+            continue
+        roles = {}
+        for i, h in enumerate(headers):
+            hu = h.upper()
+            if "UPC" in hu:
+                roles.setdefault("upc", i)
+            elif "CODE" in hu:
+                roles.setdefault("codes", i)
+            elif "BEST" in hu or "DATE" in hu:
+                roles.setdefault("best", i)
+            elif "PRODUCT" in hu:
+                roles.setdefault("name", i)
+        for row in rows[1:]:
+            cells = [strip_html(c) for c in
+                     re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+            if not cells or all(not c for c in cells):
+                continue
+
+            def cell(role, _cells=cells, _roles=roles):
+                i = _roles.get(role)
+                return _cells[i] if i is not None and i < len(_cells) else None
+
+            bits = []
+            if cell("upc"):
+                bits.append(f"UPC: {cell('upc')}")
+            if cell("codes"):
+                bits.append(f"Product codes: {cell('codes')}")
+            if cell("best"):
+                bits.append(f"Best If Used By: {cell('best')}")
+            out["products"].append({
+                "name": cell("name") or cells[0],
+                "code_info": "; ".join(bits) or None,
+                "quantity": None,
+            })
+
+    # Distribution: a body sentence saying where the product was
+    # distributed, transcribed verbatim. Only sentences that name a
+    # state (or nationwide distribution) qualify.
+    text = strip_html(page_html) or ""
+    dist = []
+    for sent in re.split(r"(?<=[.!?])\s+", text):
+        s = " ".join(sent.split())
+        if "distributed" not in s.lower():
+            continue
+        if util.states_from_text(s) or "nationwide" in s.lower():
+            dist.append(s)
+        if len(dist) >= 2:
+            break
+    if dist:
+        out["distribution_text"] = " ".join(dist)[:800]
+    return out
+
+
+def announcement_category(product_type, text):
+    """Site category for an announcement, driven by the FDA's own
+    Product Type field on the announcement page (grouping only — the
+    field itself is stored verbatim on the record)."""
+    pt = (product_type or "").lower()
+    hay = (text or "").lower()
+    if any(w in pt for w in ("device", "drug", "biologic", "supplement",
+                             "radiation")):
+        return "medicine"
+    if "food" in pt or "animal" in pt or "veterinary" in pt:
+        if any(p in hay for p in PET_PHRASES):
+            return "pet"
+        return "food"
+    if "cosmetic" in pt or "tobacco" in pt:
+        return "products"
+    return None
+
+
+def normalise_announcement(fields, url, slug):
+    rec = blank_record("FDA", "fda", "ann-" + slug)
+    rec["stage"] = "announcement"
+    rec["firm"] = fields["firm"]
+    rec["date"] = fields["announcement_date"] or fields["publish_date"]
+    rec["report_date"] = fields["publish_date"]
+    rec["title"] = fields["title"]
+    rec["reason"] = fields["reason"]
+    rec["brands"] = fields["brands"]
+    rec["product_type"] = fields["product_type"]
+    rec["product_description"] = fields["product_description"]
+    rec["products"] = fields["products"]
+    if not rec["products"] and fields["product_description"]:
+        rec["products"] = [{"name": fields["product_description"],
+                            "code_info": None, "quantity": None}]
+    rec["distribution_text"] = fields["distribution_text"]
+    rec["states"] = util.states_from_text(rec["distribution_text"])
+    rec["url"] = url
+    text = " ".join([fields["product_description"] or "",
+                     fields["reason"] or "",
+                     " ".join(p.get("name") or "" for p in rec["products"])])
+    rec["category"] = announcement_category(fields["product_type"], text)
+    return rec
+
+
+def _fetch_ann_listing():
+    """The announcement listing, fetched twice and unioned by path.
+
+    The FDA's CDN was observed serving two snapshots of this document
+    while a day's announcements were still propagating (2026-12-16:
+    some responses lacked that day's rows entirely). Unioning two
+    fetches — keeping, per path, the row with the latest publish
+    date — makes one stale response harmless. A failed second fetch
+    never breaks the run; a failed first one propagates, and the job
+    degrades to keeping prior data like every other feed."""
+    def keyed(rows):
+        out = {}
+        for row in rows:
+            path = (row.get("path") or "").strip()
+            if not path:
+                continue
+            pub = util.parse_date(row.get("field_change_date_2")) or ""
+            if path not in out or pub >= out[path][0]:
+                out[path] = (pub, row)
+        return out
+
+    first = fetch_json(FDA_ANN_JSON, timeout=180)
+    if not isinstance(first, list):
+        raise ValueError("unexpected FDA announcement listing type: "
+                         f"{type(first)}")
+    merged = keyed(first)
+    try:
+        second = fetch_json(FDA_ANN_JSON, timeout=180)
+        if isinstance(second, list):
+            for path, val in keyed(second).items():
+                if path not in merged or val[0] >= merged[path][0]:
+                    merged[path] = val
+    except Exception as exc:
+        print(f"  FDA announcements: second listing fetch failed "
+              f"({exc}); continuing with the first")
+    return [row for _, row in merged.values()]
+
+
+def collect_fda_announcements(store, now):
+    """The same-day layer: prune announcement records the enforcement
+    data now covers, then ingest FDA announcements published in the
+    last ANN_WINDOW_DAYS days that enforcement does not yet cover.
+    A failed announcement page is skipped and retried next run (its
+    record simply is not in the store yet)."""
+    pruned = prune_announcements(store)
+    listing = _fetch_ann_listing()
+    cutoff = (now - timedelta(days=ANN_WINDOW_DAYS)).date().isoformat()
+    candidates = []
+    for row in listing:
+        path = (row.get("path") or "").strip()
+        pub = util.parse_date(row.get("field_change_date_2"))
+        if not path.startswith("/safety/recalls-market-withdrawals"
+                                "-safety-alerts/"):
+            continue
+        if not pub or pub < cutoff:
+            continue
+        candidates.append((pub, path, row))
+    candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
+
+    records = list(store["recalls"].values())
+    added = skipped = 0
+    for pub, path, row in candidates:
+        slug = path.rsplit("/", 1)[-1]
+        if f"fda:ann-{slug}" in store["recalls"]:
+            continue
+        # Already in the enforcement data? Checked on the listing
+        # row's own fields, so covered announcements cost no fetch.
+        firm = strip_html(row.get("field_company_name"))
+        cover_text = " ".join(str(row.get(k) or "") for k in
+                              ("field_product_description",
+                               "field_recall_reason_description"))
+        if find_covering_enforcement(records, firm, pub, cover_text):
+            skipped += 1
+            continue
+        url = FDA_BASE + path
+        try:
+            page = fetch_bytes(url, timeout=60).decode("utf-8", "replace")
+            fields = parse_announcement_page(page, url)
+        except Exception as exc:
+            print(f"  FDA announcement {slug}: fetch/parse failed "
+                  f"({exc}); will retry next run")
+            continue
+        if not fields["firm"] and not fields["title"]:
+            print(f"  FDA announcement {slug}: no labelled fields "
+                  "parsed; skipped")
+            continue
+        rec = normalise_announcement(fields, url, slug)
+        store["recalls"][rec["id"]] = rec
+        records.append(rec)
+        added += 1
+        print(f"  FDA announcement added: {rec['id']} ({rec['firm']})")
+        time.sleep(0.25)
+    print(f"  FDA announcements: {len(candidates)} in the "
+          f"{ANN_WINDOW_DAYS}-day window -> {added} added, {skipped} "
+          f"already in enforcement data, {pruned} pruned as superseded")
+    return {"added": added, "skipped_covered": skipped,
+            "pruned": pruned, "candidates": len(candidates)}
+
+
 # ---------- main ----------
 
 def main():
@@ -569,6 +969,7 @@ def main():
     jobs = [
         ("fda", lambda: collect_fda(store, start.strftime("%Y%m%d"),
                                     now.strftime("%Y%m%d"))),
+        ("fda_ann", lambda: collect_fda_announcements(store, now)),
         ("fsis", lambda: collect_fsis(store)),
         ("cpsc", lambda: collect_cpsc(store, now)),
         ("nhtsa", lambda: collect_nhtsa(store)),

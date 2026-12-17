@@ -240,10 +240,12 @@ def recall_rows(records, root, limit=None, show_date=True):
         title = r["title"] or r["hazard"] or "Recall"
         firm = f' — {T.esc(r["firm"])}' if r["firm"] else ""
         date = f'{fmt_date(r["date"])} · ' if show_date and r["date"] else ""
+        ref = ("FDA announcement" if r.get("stage") == "announcement"
+               else f'Recall {T.esc(r["number"])}')
         items.append(
             f'<li>{T.agency_chip(r["agency"])} '
             f'<strong><a href="{root}{recall_path(r)}index.html">{T.esc(title)}</a></strong>'
-            f'{firm}<br><span class="small">{date}Recall {T.esc(r["number"])}'
+            f'{firm}<br><span class="small">{date}{ref}'
             f' · {T.esc(CAT_LABEL.get(r["category"], r["category"] or ""))}</span></li>')
     if not items:
         return '<ul class="events"><li>No recalls in our records yet.</li></ul>'
@@ -370,6 +372,14 @@ def _hazard_is_class(hz, numeral):
 def risk_badges(r):
     """Badges built only from fields the agency itself published."""
     badges = []
+    if r.get("stage") == "announcement":
+        # Announcement-stage records have no classification yet — the
+        # FDA publishes it only with the enforcement listing. The
+        # badge says exactly that; no class badge is ever derived
+        # for these records (hazard is None, so the class checks
+        # below cannot fire either).
+        badges.append('<span class="badge b-amb">Announced — full FDA '
+                      'enforcement listing pending</span>')
     hz = r["hazard"] or ""
     if r["agency_key"] in ("fda", "fsis"):
         if _hazard_is_class(hz, "I"):
@@ -543,11 +553,26 @@ agencies published them.</p>
 def build_recall_page(r, by_firm, by_triple):
     path = recall_path(r)
     root = "../../"
-    facts = [("Agency", T.esc(r["agency"])),
-             ("Recall number" if r["agency_key"] != "nhtsa" else "NHTSA campaign number",
-              T.esc(r["number"])),
-             ("Announced", fmt_date(r["date"]))]
-    if r.get("report_date") and r["report_date"] != r["date"]:
+    is_ann = r.get("stage") == "announcement"
+    facts = [("Agency", T.esc(r["agency"]))]
+    if is_ann:
+        # Announcement-stage records have no recall number or
+        # classification yet; the facts are the announcement's own
+        # labelled fields, shown as published.
+        if r.get("report_date"):
+            facts.append(("FDA publish date", fmt_date(r["report_date"])))
+        if r.get("product_type"):
+            facts.append(("Product type (as published)",
+                          T.esc(r["product_type"])))
+        if r.get("brands"):
+            facts.append(("Brand names (as published)",
+                          T.esc(", ".join(r["brands"]))))
+    else:
+        facts.append(("Recall number" if r["agency_key"] != "nhtsa"
+                      else "NHTSA campaign number", T.esc(r["number"])))
+    facts.append(("Announced", fmt_date(r["date"])))
+    if (r.get("report_date") and r["report_date"] != r["date"]
+            and not is_ann):
         facts.append(("FDA enforcement report date", fmt_date(r["report_date"])))
     if r["firm"]:
         fk = util.firm_key(r["firm"])
@@ -573,17 +598,32 @@ def build_recall_page(r, by_firm, by_triple):
         facts.append(("NHTSA safety flag", f"<strong>{T.esc(flag)}</strong>"))
     rows = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in facts)
 
+    if is_ann:
+        h1 = r["title"] or f"{r['firm'] or r['agency']} recall"
+        ann_note = ('<p class="small">This page is built from the '
+                    'FDA\'s recall announcement. The FDA\'s full '
+                    'enforcement listing for this recall — which adds '
+                    'its official classification — has not been '
+                    'published yet; when it appears, that listing '
+                    'replaces this page.</p>')
+    else:
+        h1 = f"{r['firm'] or r['agency']} recall {r['number']}"
+        ann_note = ""
     body = f"""
-<h1>{T.esc(r['firm'] or r['agency'])} recall {T.esc(r['number'])}</h1>
+<h1>{T.esc(h1)}</h1>
 <p>{T.agency_chip(r['agency'])} <span class="small">{fmt_date(r['date'])} ·
 {T.esc(CAT_LABEL.get(r['category'], ''))}</span></p>
 <p class="small">Data as of {T.esc(DATA_AS_OF)}.</p>
+{ann_note}
 {T.notice_box()}
 {action_box(r)}
 <div class="card"><table>{rows}</table></div>
 """
-    if r["title"]:
-        body += f'<div class="card"><h2>What was recalled</h2><p>{T.esc(r["title"])}</p></div>'
+    what = r["title"]
+    if is_ann and r.get("product_description"):
+        what = r["product_description"]
+    if what:
+        body += f'<div class="card"><h2>What was recalled</h2><p>{T.esc(what)}</p></div>'
     if r["products"]:
         items = []
         for p in r["products"]:
@@ -652,10 +692,23 @@ from the agency's record; RecallWire adds no advice of its own.</p></div>
         if others:
             body += (f'<div class="card"><h2>Other recalls by {T.esc(r["firm"])}</h2>'
                      f'{recall_rows(others, root)}</div>')
-    emit(path, f"{r['firm'] or r['agency']} recall {r['number']} — {r['hazard'] or r['title'] or 'recall details'}",
-         f"{r['agency']} recall {r['number']} by {r['firm'] or 'the agency'} "
-         f"announced {fmt_date(r['date'])}: products, identifiers, distribution "
-         f"and the agency's remedy, exactly as published.",
+    if is_ann:
+        page_title = (f"{h1} — FDA recall announcement, "
+                      f"{fmt_date(r['date'])}")
+    else:
+        page_title = (f"{r['firm'] or r['agency']} recall {r['number']} — "
+                      f"{r['hazard'] or r['title'] or 'recall details'}")
+    if is_ann:
+        page_desc = (f"FDA recall announcement by {r['firm'] or 'the agency'} "
+                     f"announced {fmt_date(r['date'])}: products, identifiers "
+                     f"and distribution, exactly as published.")
+    else:
+        page_desc = (f"{r['agency']} recall {r['number']} by "
+                     f"{r['firm'] or 'the agency'} "
+                     f"announced {fmt_date(r['date'])}: products, identifiers, distribution "
+                     f"and the agency's remedy, exactly as published.")
+    emit(path, page_title,
+         page_desc,
          body, "recall_page", lastmod=r["date"], freq="monthly")
 
 
@@ -1044,9 +1097,10 @@ function chip(a){ return '<span class="agency ' + esc(String(a).replace(/ /g,"-"
   '">' + esc(a) + '</span>'; }
 function row(r){ const firm = r.f ? " \\u2014 " + esc(r.f) : "";
   const date = r.d ? fmtDate(r.d) + " \\u00b7 " : "";
+  const ref = r.n.indexOf("ann-") === 0 ? "FDA announcement" : "Recall " + esc(r.n);
   return '<li>' + chip(r.a) + ' <strong><a href="' + ROOT + r.u + 'index.html">' +
     esc(r.t || "Recall") + '</a></strong>' + firm +
-    '<br><span class="small">' + date + 'Recall ' + esc(r.n) + ' \\u00b7 ' +
+    '<br><span class="small">' + date + ref + ' \\u00b7 ' +
     esc(r.cl) + '</span></li>'; }
 const qEl = document.getElementById('q'), catEl = document.getElementById('cat'),
   outEl = document.getElementById('results'), stEl = document.getElementById('status');
@@ -1143,7 +1197,8 @@ def build_search(recalls, by_triple):
             veh.append(f"{v['year']}|{(v['make'] or '').upper()}|{(v['model'] or '').upper()}")
         products = "; ".join(p["name"] for p in r["products"] if p.get("name"))[:400]
         snippet = " ".join(((r["reason"] or "")[:250] + " " +
-                            (r["consequence"] or "")[:250]).split())
+                            (r["consequence"] or "")[:250] + " " +
+                            " ".join(r.get("brands") or [])).split())
         index.append({
             "t": r["title"] or r["hazard"] or "Recall",
             "f": r["firm"] or "",
@@ -1391,6 +1446,14 @@ dated by the announcement date in the agency's record — for the FDA
 that is the recall initiation date in its enforcement data, for FSIS
 the recall date, for the CPSC the recall date, and for NHTSA the date
 its report was received.</p>
+<p>Very recent FDA recalls may first appear as announcement-stage
+pages, built from the FDA's own recall announcements and labelled
+"Announced — full FDA enforcement listing pending": the enforcement
+reports the rest of the FDA data comes from lag the announcements by
+about a week. An announcement page carries only what the announcement
+itself states — it has no classification, because the FDA publishes
+that only with the enforcement listing — and when the listing for the
+same recall appears, it replaces the announcement page.</p>
 <h2>Coverage in this phase</h2>
 <p>FDA enforcement reports from the last 180 days at launch, growing
 daily; USDA FSIS recalls and public health alerts in full; CPSC recalls
@@ -1549,6 +1612,33 @@ def main():
     build_about()
     build_search(recalls, by_triple)
     build_largest(recalls, by_firm)
+
+    # Redirect stubs for announcement-stage pages that an enforcement
+    # listing has since replaced (the collector records the mapping in
+    # meta.redirects when it prunes the announcement record). Stubs
+    # are written directly, not emitted: they stay out of the sitemap
+    # and the page counts.
+    built_paths = {p for p, _, _ in sitemap}
+    redirects = (store.get("meta") or {}).get("redirects") or {}
+    n_stubs = 0
+    for old_path, new_path in sorted(redirects.items()):
+        if old_path in built_paths or new_path not in built_paths:
+            continue
+        rel = "../" + new_path.split("/", 1)[1] + "index.html"
+        stub = ('<!DOCTYPE html>\n<html lang="en">\n<head>\n'
+                '<meta charset="utf-8">\n'
+                f'<meta http-equiv="refresh" content="0; url={rel}">\n'
+                f'<link rel="canonical" href="{base_url}/{new_path}">\n'
+                '<title>Moved — this recall\'s full FDA listing | '
+                'RecallWire</title>\n</head>\n<body><p>This '
+                'announcement-stage page has been replaced by the full '
+                'FDA enforcement listing for this recall: '
+                f'<a href="{rel}">go to the current page</a>.</p>'
+                '</body>\n</html>\n')
+        write(os.path.join(old_path, "index.html"), stub)
+        n_stubs += 1
+    if n_stubs:
+        print(f"  redirect stubs: {n_stubs}")
 
     write("404.html", T.page("Page not found", "Page not found", "",
                              "<h1>Page not found</h1><p>This page does not "
