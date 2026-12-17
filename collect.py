@@ -882,15 +882,23 @@ def normalise_announcement(fields, url, slug):
 
 
 def _fetch_ann_listing(opener):
-    """The announcement listing, fetched twice and unioned by path.
+    """The announcement listing, unioned across several fetches.
 
-    The FDA's CDN was observed serving two snapshots of this document
-    while a day's announcements were still propagating (2026-12-16:
-    some responses lacked that day's rows entirely). Unioning two
-    fetches — keeping, per path, the row with the latest publish
-    date — makes one stale response harmless. A failed second fetch
-    never breaks the run; a failed first one propagates, and the job
-    degrades to keeping prior data like every other feed."""
+    The FDA's listing document is not self-consistent while a day's
+    announcements propagate: on 2026-12-16/17 its row count flipped
+    between generations minutes apart (1,147 / 1,144 / 1,143 rows),
+    the newest batch present in some generations and absent in
+    others, while the announcement pages themselves stayed live
+    throughout. So the listing is fetched several times — alternating
+    the bare URL and a cache-busted one (a fresh cache key sends the
+    CDN to the origin; the endpoint ignores unknown query parameters
+    and returns the full document) — and every response is unioned by
+    path, keeping the row with the latest publish date. One stale
+    generation can then no longer hide a same-day announcement. If
+    every fetch fails the error propagates and the job degrades to
+    keeping prior data, like every other feed; the 30-day ingest
+    window means a batch missed in one cycle is picked up by a later
+    rebuild once the listing stabilises."""
     def keyed(rows):
         out = {}
         for row in rows:
@@ -902,27 +910,30 @@ def _fetch_ann_listing(opener):
                 out[path] = (pub, row)
         return out
 
-    first = _ann_fetch_json(FDA_ANN_JSON, opener, timeout=180)
-    if not isinstance(first, list):
-        raise ValueError("unexpected FDA announcement listing type: "
-                         f"{type(first)}")
-    merged = keyed(first)
-    try:
-        # The second fetch carries a cache-busting query string: a
-        # fresh cache key sends the CDN to the origin, whose copy is
-        # current even when the edge nodes still serve the older
-        # snapshot (observed in CI after the double fetch above still
-        # returned the stale document twice). The endpoint ignores
-        # unknown query parameters and returns the full document.
-        busted = f"{FDA_ANN_JSON}?_={int(time.time())}"
-        second = _ann_fetch_json(busted, opener, timeout=180)
-        if isinstance(second, list):
-            for path, val in keyed(second).items():
-                if path not in merged or val[0] >= merged[path][0]:
-                    merged[path] = val
-    except Exception as exc:
-        print(f"  FDA announcements: second listing fetch failed "
-              f"({exc}); continuing with the first")
+    urls = [FDA_ANN_JSON,
+            f"{FDA_ANN_JSON}?_={int(time.time())}",
+            FDA_ANN_JSON,
+            f"{FDA_ANN_JSON}?_={int(time.time()) + 1}"]
+    merged = {}
+    last_exc = None
+    for i, url in enumerate(urls):
+        if i:
+            time.sleep(15)
+        try:
+            rows = _ann_fetch_json(url, opener, timeout=180)
+            if not isinstance(rows, list):
+                raise ValueError("unexpected FDA announcement listing "
+                                 f"type: {type(rows)}")
+        except Exception as exc:
+            last_exc = exc
+            print(f"  FDA announcements: listing fetch {i + 1} failed "
+                  f"({exc})")
+            continue
+        for path, val in keyed(rows).items():
+            if path not in merged or val[0] >= merged[path][0]:
+                merged[path] = val
+    if not merged:
+        raise last_exc or ValueError("FDA announcement listing empty")
     return [row for _, row in merged.values()]
 
 
