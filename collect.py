@@ -43,6 +43,7 @@ import argparse
 import ast
 import gzip
 import html as html_mod
+import http.cookiejar
 import io
 import json
 import os
@@ -559,12 +560,43 @@ def collect_nhtsa(store):
 # ---------- FDA recall announcements (same-day layer) ----------
 
 FDA_BASE = "https://www.fda.gov"
+FDA_LISTING_PAGE = (FDA_BASE + "/safety/recalls-market-withdrawals"
+                    "-safety-alerts")
 # The FDA's announcement listing as one JSON document — the same data
 # that populates the recalls listing page's table (the page itself is
 # script-driven; this is its official data source on the same host).
 # One request returns every announcement with its publish date,
 # company, product description and reason fields.
 FDA_ANN_JSON = FDA_BASE + "/datatables-json/recalls-market-withdrawals.json"
+# www.fda.gov sits behind the same Akamai bot protection as FSIS, and
+# it answers a bare collector agent from some networks (GitHub's
+# runners included) with 401 (verified 2026-12-17: the first CI run
+# of this layer failed with exactly that while the same request
+# succeeded elsewhere). So the announcement fetches present a
+# complete browser-shaped header set and run through a cookie-aware
+# opener that first loads the listing page — the cookies Akamai sets
+# there are what a real browser's table request would carry.
+ANN_HEADERS = {**FSIS_HEADERS, "Referer": FDA_LISTING_PAGE}
+
+
+def _ann_opener():
+    jar = http.cookiejar.CookieJar()
+    return urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar))
+
+
+def _ann_fetch(url, opener, timeout=120):
+    req = urllib.request.Request(url, headers=ANN_HEADERS)
+    with opener.open(req, timeout=timeout) as resp:
+        payload = resp.read()
+        if resp.headers.get("Content-Encoding") == "gzip":
+            payload = gzip.GzipFile(fileobj=io.BytesIO(payload)).read()
+        return payload
+
+
+def _ann_fetch_json(url, opener, timeout=120):
+    return json.loads(_ann_fetch(url, opener, timeout=timeout)
+                      .decode("utf-8", "replace"))
 ANN_WINDOW_DAYS = 30   # ingest announcements published within this window
 ANN_MERGE_DAYS = 21    # announcement <-> enforcement date tolerance
 
@@ -849,7 +881,7 @@ def normalise_announcement(fields, url, slug):
     return rec
 
 
-def _fetch_ann_listing():
+def _fetch_ann_listing(opener):
     """The announcement listing, fetched twice and unioned by path.
 
     The FDA's CDN was observed serving two snapshots of this document
@@ -870,13 +902,13 @@ def _fetch_ann_listing():
                 out[path] = (pub, row)
         return out
 
-    first = fetch_json(FDA_ANN_JSON, timeout=180)
+    first = _ann_fetch_json(FDA_ANN_JSON, opener, timeout=180)
     if not isinstance(first, list):
         raise ValueError("unexpected FDA announcement listing type: "
                          f"{type(first)}")
     merged = keyed(first)
     try:
-        second = fetch_json(FDA_ANN_JSON, timeout=180)
+        second = _ann_fetch_json(FDA_ANN_JSON, opener, timeout=180)
         if isinstance(second, list):
             for path, val in keyed(second).items():
                 if path not in merged or val[0] >= merged[path][0]:
@@ -894,7 +926,12 @@ def collect_fda_announcements(store, now):
     A failed announcement page is skipped and retried next run (its
     record simply is not in the store yet)."""
     pruned = prune_announcements(store)
-    listing = _fetch_ann_listing()
+    opener = _ann_opener()
+    try:  # warm-up: collect the cookies Akamai sets on the listing page
+        _ann_fetch(FDA_LISTING_PAGE, opener, timeout=60)
+    except Exception:
+        pass
+    listing = _fetch_ann_listing(opener)
     cutoff = (now - timedelta(days=ANN_WINDOW_DAYS)).date().isoformat()
     candidates = []
     for row in listing:
@@ -925,7 +962,8 @@ def collect_fda_announcements(store, now):
             continue
         url = FDA_BASE + path
         try:
-            page = fetch_bytes(url, timeout=60).decode("utf-8", "replace")
+            page = _ann_fetch(url, opener, timeout=60).decode("utf-8",
+                                                              "replace")
             fields = parse_announcement_page(page, url)
         except Exception as exc:
             print(f"  FDA announcement {slug}: fetch/parse failed "
