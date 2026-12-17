@@ -908,7 +908,14 @@ def _fetch_ann_listing(opener):
                          f"{type(first)}")
     merged = keyed(first)
     try:
-        second = _ann_fetch_json(FDA_ANN_JSON, opener, timeout=180)
+        # The second fetch carries a cache-busting query string: a
+        # fresh cache key sends the CDN to the origin, whose copy is
+        # current even when the edge nodes still serve the older
+        # snapshot (observed in CI after the double fetch above still
+        # returned the stale document twice). The endpoint ignores
+        # unknown query parameters and returns the full document.
+        busted = f"{FDA_ANN_JSON}?_={int(time.time())}"
+        second = _ann_fetch_json(busted, opener, timeout=180)
         if isinstance(second, list):
             for path, val in keyed(second).items():
                 if path not in merged or val[0] >= merged[path][0]:
