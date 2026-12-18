@@ -19,11 +19,13 @@ Every figure on every page comes from the stored feed data. Fields a
 feed did not publish are omitted, never estimated. Internal links are
 relative so the site works from any domain (and straight off disk).
 """
+import html as html_mod
 import json
 import os
 import re
 import shutil
 import sys
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -526,6 +528,15 @@ to look up any recall by name, brand, lot code or UPC.</p>
 <div id="hvresults"></div>
 <p><a class="official" href="search/index.html">Search recalls by name, brand, lot code or UPC →</a></p></div>
 {HOME_VEHICLE_SCRIPT}
+<div class="card tool"><h2>Check your haul</h2>
+<p>Bought groceries this week? Paste your shopping list and check
+every item against the food, product and medicine recalls in our
+records — the check runs in your browser, and your list never
+leaves your device.</p>
+<p><a class="official" href="tools/check-your-haul/index.html">Check your haul →</a></p>
+<p class="small">Or browse the <a href="leaderboard/index.html">most-recalled
+brands boards</a> — the firms with the most recalls on record, by
+category and time window.</p></div>
 <div class="card"><h2>The stories behind the biggest recalls</h2>
 <p>From about 67 million Takata airbags to the 1982 Tylenol poisonings:
 the ten biggest recalls ever, ranked by scale, with the figures as the
@@ -761,6 +772,9 @@ def build_brands_index(firms):
            f'<span class="small">— {n} recalls</span></li>' for fk, name, n in firms]
     body = ("<h1>Brands and recalling firms</h1>"
             f"<p>{len(firms)} firms have recalls in our records.</p>"
+            '<p>Ranked by category and time window: the '
+            '<a href="../leaderboard/index.html">most-recalled brands '
+            "boards</a>.</p>"
             '<div class="card"><ul class="events">' + "\n".join(lis) + "</ul></div>")
     emit("brands/", "Recalls by brand and firm | RecallWire",
          "Every recalling firm in our records, with its recall count and full "
@@ -1481,7 +1495,739 @@ and this site collects no names, accounts or contact details.</p>
          body, "about", freq="monthly")
 
 
-# ---------- main ----------
+# ---------- Most-Recalled Brands Board + Check Your Haul ----------
+# Two features added 2026-12-18 (spec + audit addendum in
+# ~/workspace/your_files/recallwire-features-spec-2026-12-18.md and
+# ~/workspace/proactivity/recallwire-spec-audit-2026-12-18/).
+#
+# Board honesty rules, from the audit: the collectors hold wildly
+# uneven depths (FDA enforcement seeded with a 180-day report-date
+# window, CPSC cut at 730 days, NHTSA back to 2010), so a time window
+# is offered on a board ONLY if the board's coverage fully contains
+# it, and movement versus the previous window is shown ONLY if the
+# coverage is at least twice the window. Coverage is computed from
+# the store being built, per source, at build time — never hardcoded.
+# Firm-name variants are merged before ranking (the alias table in
+# data/firm_aliases.json is load-bearing: without it the vehicle
+# board's headline ranking is wrong on day one). Nothing on any board
+# calls a firm "worst" or "dangerous"; counts are counts of public
+# records, and the methodology box says so on every page.
+
+ALIASES_PATH = os.path.join(HERE, "data", "firm_aliases.json")
+MATCHER_PATH = os.path.join(HERE, "haul_matcher.js")
+
+_BOARD_SUFFIXES = {"INC", "LLC", "LTD", "CORP", "CORPORATION", "COMPANY",
+                   "CO", "LP", "LLP", "PC", "USA", "INCORPORATED", "LLLP"}
+
+
+def board_key(name):
+    """Board-only firm grouping: like util.firm_key but tougher —
+    HTML entities decoded (the feeds carry strings like
+    'Pilgrim&#039;s Pride'), accents folded ('Nestlé' = 'Nestle'),
+    the extended suffix set stripped ('E-One Incorporated' = 'E-One'),
+    'L L C' spelled out as letters merged, and the FSIS title
+    artifact '... Expands' (from 'X Expands Recall...' headlines)
+    dropped. Grouping only; display text is the published name, and
+    the /brands/ pages keep the site-wide util.firm_key grouping."""
+    if not name:
+        return None
+    s = html_mod.unescape(str(name))
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"[^A-Za-z0-9 ]+", " ", s).upper()
+    tokens = [t for t in s.split() if t]
+    changed = True
+    while changed:
+        changed = False
+        while tokens and tokens[-1] == "EXPANDS":
+            tokens.pop()
+            changed = True
+        while tokens and tokens[-1] in _BOARD_SUFFIXES:
+            tokens.pop()
+            changed = True
+        if len(tokens) >= 3 and tokens[-3:] == ["L", "L", "C"]:
+            tokens = tokens[:-3]
+            changed = True
+    return util.slugify(" ".join(tokens)) or None
+
+
+def load_aliases():
+    try:
+        with open(ALIASES_PATH, encoding="utf-8") as fh:
+            return json.load(fh).get("aliases", {})
+    except (OSError, ValueError):
+        return {}
+
+
+def board_of(r):
+    """Which board a record belongs to, or None. Boards are defined
+    by source: vehicle manufacturers are NHTSA campaigns (the firm
+    field holds manufacturers, not makes — one campaign can span
+    makes), consumer products are CPSC records, food is the food
+    category (FDA food + USDA FSIS), drugs & devices the medicine
+    category (FDA drug + device endpoints). Pet food and FDA
+    cosmetic/tobacco announcements sit on no board."""
+    if r["agency_key"] == "nhtsa":
+        return "vehicles"
+    if r["agency_key"] == "cpsc":
+        return "products"
+    if r["category"] == "food":
+        return "food"
+    if r["category"] == "medicine":
+        return "medicine"
+    return None
+
+
+BOARD_DEFS = [
+    ("food", "Food", "food/index.html"),
+    ("vehicles", "Vehicle manufacturers", "vehicles/index.html"),
+    ("products", "Consumer products", "products/index.html"),
+    ("medicine", "Drugs & devices", "medicine/index.html"),
+]
+BOARD_SOURCES = {"food": ("fda", "fsis"), "medicine": ("fda",),
+                 "products": ("cpsc",), "vehicles": ("nhtsa",)}
+AGENCY_NAMES = {"fda": "FDA", "fsis": "USDA FSIS", "cpsc": "CPSC",
+                "nhtsa": "NHTSA"}
+BOARD_SECONDARY = {
+    "vehicles": "Potentially affected vehicles (NHTSA, as published)",
+    "products": "Units (CPSC, as published)",
+}
+BOARD_WINDOWS = [(90, "Last 90 days"), (365, "Last 12 months"),
+                 (1825, "Last 5 years")]
+
+_QTY_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def parse_qty_text(s):
+    """A quantity as published in free text ('About 157', '1,200',
+    'About 1.5 million') -> int, or None when the text carries no
+    figure. Used for CPSC product quantities, which the feed stores
+    as text; NHTSA units are plain digits and use parse_units."""
+    if not s:
+        return None
+    m = _QTY_RE.search(str(s))
+    if not m:
+        return None
+    try:
+        n = float(m.group(0).replace(",", ""))
+    except ValueError:
+        return None
+    if "million" in str(s)[m.end():m.end() + 12].lower():
+        n *= 1_000_000
+    return int(n) or None
+
+
+def record_secondary(board, r):
+    """The board's secondary figure for one record, or None when the
+    source published none. Never summed across agencies: each board
+    has exactly one secondary definition, from its own source. Food
+    and medicine have none — the FSIS feed publishes no
+    pounds-recalled figure (verified against the API payload,
+    2026-12-18), and a figure the feed did not publish is omitted,
+    never estimated."""
+    if board == "vehicles":
+        return parse_units(r.get("units"))
+    if board == "products":
+        tot, any_q = 0, False
+        for p in r["products"]:
+            q = parse_qty_text(p.get("quantity"))
+            if q:
+                tot += q
+                any_q = True
+        return tot if any_q else None
+    return None
+
+
+def source_coverage(recs, agency_key):
+    """The date from which one source's records are held. FDA
+    coverage is measured by report date — the collector's window is
+    a report-date window, while a record's own date is its
+    initiation date and can be years earlier; using the record date
+    would claim depth the collection does not have. Other sources
+    are measured by record date (their collectors re-pull a fixed
+    window or the full file every run)."""
+    dates = []
+    for r in recs:
+        if r["agency_key"] != agency_key:
+            continue
+        d = (r.get("report_date") or r["date"]) if agency_key == "fda" \
+            else r["date"]
+        if d:
+            dates.append(d)
+    return min(dates) if dates else None
+
+
+def board_coverage(recs, board):
+    """(coverage_start, source lines) for a board. The board's
+    coverage start is the LATEST of its sources' coverage starts —
+    the date from which every contributing source is present — where
+    a source counts as contributing if it supplies at least 1% of
+    the board's records. Source lines list every source present,
+    with its own start, so a deep minor source is disclosed rather
+    than silently defining the board's depth."""
+    total = len(recs)
+    lines, covs = [], []
+    for ak in BOARD_SOURCES[board]:
+        srecs = [r for r in recs if r["agency_key"] == ak]
+        if not srecs:
+            continue
+        cov = source_coverage(recs, ak)
+        if cov:
+            lines.append({"name": AGENCY_NAMES[ak], "from": cov})
+            if total and len(srecs) >= 0.01 * total:
+                covs.append(cov)
+    start = max(covs) if covs else None
+    return start, lines
+
+
+def _board_window(groups, days, label, movement, board):
+    cur_start = (TODAY - timedelta(days=days)).isoformat() if days else None
+    prev_start = (TODAY - timedelta(days=2 * days)).isoformat() if days else None
+    stats = {}
+    for canon, g in groups.items():
+        cnt = sec = pcnt = 0
+        recent = None
+        for r in g["recs"]:
+            d = r["date"] or ""
+            if not days or (d and d >= cur_start):
+                cnt += 1
+                q = record_secondary(board, r)
+                if q:
+                    sec += q
+                if recent is None or d > (recent["date"] or ""):
+                    recent = r
+            if movement and d and prev_start <= d < cur_start:
+                pcnt += 1
+        stats[canon] = (cnt, sec, recent, pcnt)
+
+    def ranks(idx):
+        cnts = sorted((s[idx] for s in stats.values() if s[idx] > 0),
+                      reverse=True)
+        return {c: cnts.index(c) + 1 for c in set(cnts)}
+
+    cur_ranks = ranks(0)
+    prev_ranks = ranks(3) if movement else {}
+    rows = []
+    for canon, g in groups.items():
+        cnt, sec, recent, pcnt = stats[canon]
+        if not cnt:
+            continue
+        move = None
+        if movement:
+            if not pcnt:
+                move = {"dir": "new"}
+            else:
+                delta = prev_ranks[pcnt] - cur_ranks[cnt]
+                move = {"dir": "up" if delta > 0 else
+                        "down" if delta < 0 else "same", "n": abs(delta)}
+        links = []
+        for fk, _ in g["fks"].most_common(4):
+            label_fk = g["fk_names"][fk].most_common(1)[0][0]
+            links.append({"label": label_fk, "path": f"brands/{fk}/"})
+        title = ""
+        if recent is not None:
+            title = (recent["title"] or
+                     (recent["products"][0]["name"] if recent["products"]
+                      and recent["products"][0].get("name") else "") or
+                     recent["hazard"] or "Recall")
+        rows.append({
+            "rank": cur_ranks[cnt],
+            "name": g["names"].most_common(1)[0][0],
+            "count": cnt,
+            "sec": sec or None,
+            "links": links,
+            "recent": ({"t": title[:110], "u": recall_path(recent),
+                        "d": recent["date"] or ""} if recent else None),
+            "move": move,
+        })
+    rows.sort(key=lambda row: (-row["count"], row["name"].lower()))
+    return {"id": f"d{days}" if days else "all", "label": label,
+            "movement": bool(movement), "rows": rows[:50]}
+
+
+def board_methodology(board, coverage_start, source_lines):
+    """The context box every board and the hub carry: what one
+    record is, how firm names are grouped, the not-a-safety-verdict
+    sentence, and the board's coverage, per source."""
+    one_record = {
+        "food": ("one record is one recall as published — an FDA "
+                 "enforcement report or a USDA FSIS recall"),
+        "medicine": ("one record is one FDA enforcement report — a "
+                     "drug or medical device recall"),
+        "products": ("one record is one CPSC recall, as published "
+                     "by the Consumer Product Safety Commission"),
+        "vehicles": ("one record is one NHTSA recall campaign, as "
+                     "published — a campaign can cover many vehicle "
+                     "models, and the count is of campaigns, not "
+                     "vehicles"),
+    }
+    src = "; ".join(f'{T.esc(s["name"])} records from '
+                    f'{fmt_date(s["from"])}' for s in source_lines)
+    extra = ""
+    if board == "food":
+        extra = ("<p>The USDA FSIS feed does not publish a "
+                 "pounds-recalled figure, so this board shows recall "
+                 "counts only.</p>")
+    elif board in BOARD_SECONDARY:
+        extra = (f"<p>The second figure on this board is "
+                 f"{T.esc(BOARD_SECONDARY[board].split(' (')[0].lower())}, "
+                 "summed over only the records that published one.</p>")
+    return f"""
+<div class="card"><h2>How to read this board</h2>
+<p>Counts are recall <strong>records</strong>: {one_record[board]}.
+Firm names are grouped as the agencies publish them; spelling
+variants of the same company are merged using a maintained alias
+list — Chrysler Group LLC and Chrysler (FCA US, LLC), for example,
+are one company under its old and current names.</p>
+<p><strong>A high count is not a safety verdict. It reflects
+company size, how many products a firm sells, and how its
+regulators publish, as much as it reflects problems. The records
+themselves are one click away on every row.</strong></p>
+<p>Records from {fmt_date(coverage_start)} onward cover every
+source on this board ({src}). A time window is shown only when the
+board's records cover it in full, and movement only when the
+previous window is covered too — the boards make no claim about
+periods the underlying feeds do not reach.</p>
+{extra}</div>
+"""
+
+
+def hub_methodology(boards_data):
+    """The hub's context box: the same commitments as the board
+    boxes, with every board's source coverage listed."""
+    seen, lines = {}, []
+    for b in boards_data.values():
+        for s in b["sources"]:
+            if s["name"] not in seen:
+                seen[s["name"]] = s
+                lines.append(s)
+    src = "; ".join(f'{T.esc(s["name"])} records from '
+                    f'{fmt_date(s["from"])}' for s in lines)
+    return f"""
+<div class="card"><h2>How to read these boards</h2>
+<p>Counts are recall <strong>records</strong>: one record is one
+recall as published by the agency — an FDA enforcement report, a
+USDA FSIS recall, a CPSC recall or an NHTSA campaign. Firm names
+are grouped as the agencies publish them; spelling variants of the
+same company are merged using a maintained alias list — Chrysler
+Group LLC and Chrysler (FCA US, LLC), for example, are one company
+under its old and current names.</p>
+<p><strong>A high count is not a safety verdict. It reflects
+company size, how many products a firm sells, and how its
+regulators publish, as much as it reflects problems. The records
+themselves are one click away on every row.</strong></p>
+<p>Source coverage in our records: {src}. Each board shows only
+the time windows its sources fully cover, and movement only when
+the previous window is covered too — the boards make no claim
+about periods the underlying feeds do not reach.</p>
+</div>
+"""
+
+
+BOARD_SCRIPT = """
+<script>
+const BROOT = "%%ROOT%%";
+const BMONTHS = ["January","February","March","April","May","June","July",
+  "August","September","October","November","December"];
+function besc(s){return String(s == null ? "" : s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function bfmt(iso){ if(!iso) return ""; const p = String(iso).split("-");
+  if(p.length < 3) return besc(iso);
+  return BMONTHS[parseInt(p[1],10)-1] + " " + parseInt(p[2],10) + ", " + p[0]; }
+function firmCell(row){ let h = "";
+  row.links.forEach(function(l, i){ if(i === 0){
+    h += '<strong><a href="' + BROOT + l.path + 'index.html">' +
+      besc(row.name) + '</a></strong>'; } });
+  if(row.links.length > 1){ h += '<br><span class="small">also listed as ';
+    h += row.links.slice(1).map(function(l){
+      return '<a href="' + BROOT + l.path + 'index.html">' + besc(l.label) + '</a>';
+    }).join(", ") + '</span>'; }
+  return h; }
+function moveCell(m){ if(!m) return "";
+  if(m.dir === "new") return '<span class="badge b-amb">new</span>';
+  if(m.dir === "up") return "\\u25b2 " + m.n;
+  if(m.dir === "down") return "\\u25bc " + m.n;
+  return "\\u2014"; }
+function boardTable(board, win, limit){
+  let h = '<table class="list"><thead><tr><th>#</th><th>Firm</th>' +
+    '<th class="n">Recalls</th>';
+  if(board.secondary) h += '<th class="n">' + besc(board.secondary) + '</th>';
+  h += '<th>Most recent recall</th>';
+  if(win.movement) h += '<th>Movement</th>';
+  h += '</tr></thead><tbody>';
+  win.rows.slice(0, limit || 50).forEach(function(row){
+    h += '<tr><td>' + row.rank + '</td><td>' + firmCell(row) + '</td>' +
+      '<td class="n">' + row.count.toLocaleString() + '</td>';
+    if(board.secondary) h += '<td class="n">' + (row.sec ?
+      row.sec.toLocaleString() : "\\u2014") + '</td>';
+    h += '<td>' + (row.recent ?
+      '<a href="' + BROOT + row.recent.u + 'index.html">' +
+      besc(row.recent.t) + '</a><br><span class="small">' +
+      bfmt(row.recent.d) + '</span>' : "") + '</td>';
+    if(win.movement) h += '<td>' + moveCell(row.move) + '</td>';
+    h += '</tr>'; });
+  return h + '</tbody></table>'; }
+function renderBoard(el, board){
+  let cur = 0;
+  function draw(){ const win = board.windows[cur];
+    let h = '<div class="row" role="tablist">';
+    board.windows.forEach(function(w, i){
+      h += '<button type="button" data-w="' + i + '"' +
+        (i === cur ? ' class="official"' : '') + '>' + besc(w.label) +
+        '</button>'; });
+    h += '</div>' + boardTable(board, win, 50);
+    if(win.rows.length >= 50) h += '<p class="small">Top 50 firms shown.</p>';
+    el.innerHTML = h;
+    el.querySelectorAll("button[data-w]").forEach(function(b){
+      b.addEventListener("click", () => { cur = parseInt(b.dataset.w, 10); draw(); }); }); }
+  draw(); }
+function renderHub(el, board, path){
+  const win = board.windows[0];
+  el.innerHTML = '<h2><a href="' + BROOT + path + '">' +
+    besc(board.label) + '</a></h2>' + boardTable(board, win, 5) +
+    '<p><a href="' + BROOT + path + '">The full ' +
+    besc(board.label.toLowerCase()) + ' board \\u2192</a></p>'; }
+fetch(BROOT + "boards.json").then(r => r.json()).then(data => {
+  document.querySelectorAll("[data-board]").forEach(function(el){
+    const b = data.boards[el.dataset.board];
+    if(!b){ el.innerHTML = "<p>Board unavailable.</p>"; return; }
+    if(el.dataset.mode === "hub") renderHub(el, b, el.dataset.path);
+    else renderBoard(el, b);
+  });
+}).catch(() => {
+  document.querySelectorAll("[data-board]").forEach(function(el){
+    el.innerHTML = "<p>The board data could not be loaded. The " +
+      '<a href="' + BROOT + 'brands/index.html">brands index</a> lists ' +
+      "every firm and its recall count.</p>"; });
+});
+</script>
+"""
+
+
+def build_boards(recalls):
+    aliases = load_aliases()
+    boards_data = {}
+    hub_cards = []
+    for bkey, blabel, _ in BOARD_DEFS:
+        recs = [r for r in recalls
+                if board_of(r) == bkey and r["firm"]]
+        if not recs:
+            continue
+        groups = {}
+        for r in recs:
+            bk = board_key(r["firm"])
+            if not bk:
+                continue
+            canon = aliases.get(bk, bk)
+            g = groups.setdefault(canon, {"names": Counter(),
+                                          "fks": Counter(),
+                                          "fk_names": defaultdict(Counter),
+                                          "recs": []})
+            g["names"][r["firm"]] += 1
+            fk = util.firm_key(r["firm"])
+            if fk:
+                g["fks"][fk] += 1
+                g["fk_names"][fk][r["firm"]] += 1
+            g["recs"].append(r)
+        coverage_start, source_lines = board_coverage(recs, bkey)
+        earliest = min(r["date"] for r in recs if r["date"])
+        span = (TODAY - util.iso_to_date(coverage_start)).days \
+            if coverage_start else 0
+        windows = []
+        for days, wlabel in BOARD_WINDOWS:
+            if span >= days:
+                windows.append(_board_window(
+                    groups, days, wlabel, span >= 2 * days, bkey))
+        windows.append(_board_window(
+            groups, None, f"All records — from {fmt_date(earliest)}",
+            False, bkey))
+        boards_data[bkey] = {
+            "label": blabel,
+            "secondary": BOARD_SECONDARY.get(bkey),
+            "coverage_start": coverage_start,
+            "sources": source_lines,
+            "windows": windows,
+        }
+        body = f"""
+<h1>Most-recalled: {T.esc(blabel.lower())}</h1>
+<p>The firms with the most recall records in our database for
+{T.esc(blabel.lower())}, recomputed from the full database at every
+rebuild. Data as of {T.esc(DATA_AS_OF)}.</p>
+<p><strong>Records from {fmt_date(coverage_start)} onward</strong>
+cover every source on this board.</p>
+<div data-board="{bkey}" data-mode="full"><p>Loading the board…</p></div>
+{board_methodology(bkey, coverage_start, source_lines)}
+{T.notice_box()}
+{BOARD_SCRIPT.replace("%%ROOT%%", "../../")}
+"""
+        emit(f"leaderboard/{bkey}/",
+             f"Most-recalled {blabel.lower()} — leaderboard | RecallWire",
+             f"The {blabel.lower()} firms with the most US recall records, "
+             f"by time window, from the official agency feeds.",
+             body, "leaderboard_page", freq="daily")
+        hub_cards.append((bkey, blabel))
+    if not boards_data:
+        return
+    write("boards.json", json.dumps(
+        {"built": STAMP, "boards": boards_data},
+        ensure_ascii=False, separators=(",", ":")))
+    cards = "\n".join(
+        f'<div class="card" data-board="{k}" data-mode="hub" '
+        f'data-path="leaderboard/{k}/index.html"><p>Loading…</p></div>'
+        for k, _ in hub_cards)
+    body = f"""
+<h1>Most-recalled brands</h1>
+<p>The firms with the most recall records in our database, by
+category — recomputed from the full database at every rebuild.
+Rankings invite arguments; the records behind every row are one
+click away. Data as of {T.esc(DATA_AS_OF)}.</p>
+{cards}
+{hub_methodology(boards_data)}
+{T.notice_box()}
+{BOARD_SCRIPT.replace("%%ROOT%%", "../")}
+"""
+    emit("leaderboard/", "Most-recalled brands — leaderboards | RecallWire",
+         "The firms with the most US food, vehicle, product and drug "
+         "recall records, by category and time window, from the "
+         "official agency feeds.", body, "leaderboard_hub", freq="daily")
+
+
+HAUL_CATS = ("food", "medicine", "products")
+HAUL_CAT_LABEL = {"food": "Food", "medicine": "Medicine & devices",
+                  "products": "Home & products"}
+HAUL_SIZE_CEILING = 3_000_000
+
+
+def build_haul_index(recalls):
+    """haul-index.json: the matchable categories (food, medicine &
+    devices, consumer products — not vehicles, not pet food),
+    trimmed to the fields the matcher needs. Product text is NOT
+    cut to the search index's 400 characters: multi-product records
+    (the 33-product Flowers Foods announcement is the type case)
+    must stay matchable end to end, so the product cap starts at
+    2,000 characters and the size guard below lowers it only if the
+    file would breach the 3 MB ceiling. Coverage per category is
+    computed with the board rule (>=1% sources, latest start wins)
+    and shipped in the file: the tool prints it in its results, so
+    'no recall found' always carries the date the records reach
+    back to."""
+    recs = []
+    for r in recalls:
+        if r["category"] not in HAUL_CATS:
+            continue
+        products = "; ".join(p["name"] for p in r["products"]
+                             if p.get("name"))
+        title = r["title"] or ""
+        first = products.split(";")[0].strip() if products else ""
+        if title and (title == first or products.startswith(title[:40])):
+            title = ""  # the title repeats the first product; drop it
+        rec = {"t": title[:120], "f": r["firm"] or "",
+               "b": " ".join(r.get("brands") or []),
+               "p": products, "k": code_tokens(r),
+               "d": r["date"] or "", "h": (r["hazard"] or "")[:140],
+               "c": r["category"], "u": recall_path(r), "a": r["agency"]}
+        if r.get("stage") == "announcement":
+            rec["ann"] = 1
+        recs.append(rec)
+    coverage = {}
+    for cat in HAUL_CATS:
+        catrecs = [r for r in recalls if r["category"] == cat]
+        covs = []
+        for ak in ("fda", "fsis", "cpsc", "nhtsa"):
+            srecs = [r for r in catrecs if r["agency_key"] == ak]
+            if catrecs and len(srecs) >= 0.01 * len(catrecs):
+                cov = source_coverage(catrecs, ak)
+                if cov:
+                    covs.append(cov)
+        if covs:
+            coverage[cat] = max(covs)
+    payload = {"built": STAMP, "coverage": coverage, "records": recs}
+    text = ""
+    for cap in (2000, 1400, 1000, 700, 450):
+        for rec in recs:
+            rec["p"] = rec["p"][:cap]
+        text = json.dumps(payload, ensure_ascii=False,
+                          separators=(",", ":"))
+        if len(text.encode("utf-8")) <= HAUL_SIZE_CEILING:
+            break
+    write("haul-index.json", text)
+    print(f"  haul index: {len(recs)} records, "
+          f"{len(text.encode('utf-8')):,} bytes (product cap {cap})")
+
+
+HAUL_UI_SCRIPT = """
+<script>
+const HROOT = "%%ROOT%%";
+const HMONTHS = ["January","February","March","April","May","June","July",
+  "August","September","October","November","December"];
+const CATLABEL = {"food": "Food", "medicine": "Medicine & devices",
+  "products": "Home & products"};
+let HINDEX = null, HPREP = null;
+function hesc(s){return String(s == null ? "" : s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function hfmt(iso){ if(!iso) return ""; const p = String(iso).split("-");
+  if(p.length < 3) return hesc(iso);
+  return HMONTHS[parseInt(p[1],10)-1] + " " + parseInt(p[2],10) + ", " + p[0]; }
+function hchip(a){ return '<span class="agency ' +
+  hesc(String(a).replace(/ /g,"-")) + '">' + hesc(a) + '</span>'; }
+function hrow(r){ const title = r.t || (r.p || "").split(";")[0] || "Recall";
+  const firm = r.f ? " \\u2014 " + hesc(r.f) : "";
+  const date = r.d ? hfmt(r.d) + " \\u00b7 " : "";
+  const haz = r.h ? " \\u00b7 " + hesc(r.h) : "";
+  const ann = r.ann ? ' <span class="badge b-amb">Announced \\u2014 ' +
+    'enforcement listing pending</span>' : "";
+  return '<li>' + hchip(r.a) + ' <strong><a href="' + HROOT + r.u +
+    'index.html">' + hesc(title) + '</a></strong>' + firm + ann +
+    '<br><span class="small">' + date + hesc(CATLABEL[r.c] || r.c) +
+    haz + '</span></li>'; }
+const hText = document.getElementById('haul'),
+  hBtn = document.getElementById('check'),
+  hOut = document.getElementById('results'),
+  hCov = document.getElementById('coverage'),
+  hCardWrap = document.getElementById('cardwrap');
+document.querySelectorAll("[data-add]").forEach(function(b){
+  b.addEventListener("click", () => {
+    const cur = hText.value.replace(/\\s+$/, "");
+    hText.value = (cur ? cur + "\\n" : "") + b.dataset.add + "\\n";
+    hText.focus(); }); });
+function coverageLine(){
+  const cov = (HINDEX && HINDEX.coverage) || {};
+  const parts = [];
+  for(const cat of ["food","medicine","products"]){
+    if(cov[cat]) parts.push(CATLABEL[cat] + " recalls checked from " +
+      hfmt(cov[cat])); }
+  return parts.join(" \\u00b7 "); }
+function shallowCoverage(){
+  const cov = (HINDEX && HINDEX.coverage) || {};
+  const vals = Object.values(cov).sort();
+  return vals.length ? vals[vals.length - 1] : ""; }
+function drawCard(counts){
+  const c = document.getElementById('card'), x = c.getContext('2d');
+  x.fillStyle = "#e8f1fe"; x.fillRect(0, 0, 1000, 1500);
+  x.fillStyle = "#3d1428"; x.fillRect(0, 0, 1000, 300);
+  x.fillStyle = "#ffffff"; x.font = "700 84px sans-serif";
+  x.fillText("RecallWire", 60, 140);
+  x.font = "40px sans-serif"; x.fillStyle = "#eec9d8";
+  x.fillText("Check Your Haul", 60, 220);
+  x.fillStyle = "#1a2332"; x.font = "700 64px sans-serif";
+  x.fillText("I checked my haul", 60, 430);
+  x.font = "52px sans-serif";
+  x.fillText(counts.total + " items checked", 60, 560);
+  x.fillStyle = "#b3261e"; x.font = "700 58px sans-serif";
+  x.fillText(counts.strong + " need a check", 60, 700);
+  x.fillStyle = "#9a6b00";
+  x.fillText(counts.possible + " worth a look", 60, 810);
+  x.fillStyle = "#1e7a34";
+  x.fillText(counts.none + " no recall found", 60, 920);
+  x.fillStyle = "#5a6a7f"; x.font = "38px sans-serif";
+  const today = new Date();
+  x.fillText("Checked " + HMONTHS[today.getMonth()] + " " +
+    today.getDate() + ", " + today.getFullYear(), 60, 1080);
+  x.fillText("recallwire.net/tools/check-your-haul/", 60, 1330);
+  x.font = "34px sans-serif";
+  x.fillText("Counts only \\u2014 your list never left your browser.", 60, 1400);
+  document.getElementById('dl').onclick = function(){
+    c.toBlob(function(blob){ const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "recallwire-haul-check.png"; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000); }); }; }
+function runCheck(){
+  if(!HPREP){ hOut.innerHTML = "<p>Loading the recall index\\u2026</p>"; return; }
+  const lines = hText.value.split(/\\n/);
+  const out = HaulMatcher.matchHaul(HPREP, lines);
+  const counts = out.counts;
+  if(typeof gtag === "function"){
+    gtag("event", "haul_check_used", {items: counts.total,
+      strong: counts.strong, possible: counts.possible}); }
+  let h = '<p><strong>Checked ' + counts.total + " item" +
+    (counts.total === 1 ? "" : "s") + "</strong> \\u2014 " + counts.strong +
+    " need a check, " + counts.possible + " worth a look, " + counts.none +
+    " no recall found.</p>";
+  const band = function(name, label){
+    const rs = out.results.filter(r => r.band === name);
+    if(!rs.length) return "";
+    let s = '<div class="card"><h2>' + label + '</h2>';
+    for(const r of rs){ s += '<p><strong>' + hesc(r.line) + '</strong></p>' +
+      '<ul class="events">' + r.matches.map(hrow).join("") + '</ul>'; }
+    return s + '</div>'; };
+  h += band("strong", "Needs a check");
+  h += band("possible", "Worth a look");
+  const nones = out.results.filter(r => r.band === "none");
+  if(nones.length){
+    h += '<div class="card"><h2>No recall found</h2><ul class="events">' +
+      nones.map(r => '<li>' + hesc(r.line) + '</li>').join("") + '</ul>' +
+      '<p>No recall found in RecallWire\\u2019s records from ' +
+      hfmt(shallowCoverage()) + ' onward, as of ' +
+      hesc(HINDEX.built || "") + ' UTC. That is not a guarantee a ' +
+      'product is safe \\u2014 if you have the packaging, compare its ' +
+      'codes and dates against the recall pages for anything above.</p>' +
+      '<p class="small">' + coverageLine() + '</p></div>'; }
+  hOut.innerHTML = h;
+  if(counts.total){ hCardWrap.style.display = ""; drawCard(counts); } }
+hBtn.addEventListener("click", runCheck);
+fetch(HROOT + "haul-index.json").then(r => r.json()).then(idx => {
+  HINDEX = idx;
+  HPREP = HaulMatcher.prepare(idx.records || []);
+  hCov.textContent = coverageLine() +
+    ". The index is rebuilt from the agency feeds every 6 hours.";
+  hBtn.disabled = false;
+}).catch(() => { hCov.textContent = "The recall index could not be " +
+  "loaded. The search page and the category pages still list every recall."; });
+</script>
+"""
+
+
+def build_haul_page(matcher_js):
+    body = f"""
+<h1>Check your haul</h1>
+<p>Paste your shopping list — one item per line — and check every
+item against the food, medicine and product recalls in our records.
+Type a brand and product ("Dave's Killer Bread Good Seed 27 oz"),
+or a UPC from the packaging, for the strongest match.</p>
+<p><strong>Your list never leaves your browser. The check runs
+entirely on this page.</strong></p>
+<p id="coverage" class="small">Loading the recall index…</p>
+<div class="card tool">
+<textarea id="haul" rows="10" style="width:100%;padding:10px;
+font-size:16px;border:1px solid var(--line);border-radius:6px"
+placeholder="One item per line, e.g.&#10;Greek yogurt&#10;Dave's Killer Bread Good Seed 27 oz&#10;cheddar cheese slices"></textarea>
+<div class="row">
+<button type="button" data-add="Dave's Killer Bread Good Seed 27 oz">Try an example (a real recalled product)</button>
+<button type="button" data-add="Greek yogurt">Greek yogurt</button>
+<button type="button" data-add="cheddar cheese slices">cheddar cheese slices</button>
+<button type="button" data-add="baby spinach">baby spinach</button>
+</div>
+<p class="go"><button type="button" id="check" class="official" disabled>Check my haul</button></p>
+<div id="results"></div>
+</div>
+<div class="card" id="cardwrap" style="display:none"><h2>Your summary card</h2>
+<canvas id="card" width="1000" height="1500" style="width:250px;height:375px"></canvas>
+<p><button type="button" id="dl" class="official">Download the card (PNG)</button></p>
+<p class="small">The card carries counts only — never your items.</p></div>
+<div class="card"><h2>How the check works</h2>
+<p>Every line is compared with the recall records downloaded with
+this page. <strong>Needs a check</strong> means the line names the
+record's brand and product, matches a product name almost exactly,
+or hits a published UPC or lot code exactly. <strong>Worth a
+look</strong> means a partial overlap — the same brand, or a
+similar product — close enough to be worth opening the record.
+<strong>No recall found</strong> means no match in our records
+from the coverage dates above; it is not a guarantee a product is
+safe. RecallWire republishes official agency data and adds no
+judgement of its own: the recall page behind every result is the
+place to confirm codes and dates against your packaging.</p></div>
+{T.notice_box()}
+<script>
+{matcher_js}
+</script>
+{HAUL_UI_SCRIPT.replace("%%ROOT%%", "../../")}
+"""
+    emit("tools/check-your-haul/", "Check your haul | RecallWire",
+         "Paste your shopping list and check every item against the "
+         "US food, medicine and product recalls in RecallWire's "
+         "records. The check runs entirely in your browser.",
+         body, "haul_page", freq="weekly")
+
 
 def main():
     with open(CONFIG_PATH, encoding="utf-8") as fh:
@@ -1612,6 +2358,10 @@ def main():
     build_about()
     build_search(recalls, by_triple)
     build_largest(recalls, by_firm)
+    build_boards(recalls)
+    build_haul_index(recalls)
+    with open(MATCHER_PATH, encoding="utf-8") as fh:
+        build_haul_page(fh.read())
 
     # Redirect stubs for announcement-stage pages that an enforcement
     # listing has since replaced (the collector records the mapping in
