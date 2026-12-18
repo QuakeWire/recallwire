@@ -189,14 +189,18 @@
       var extra = hitToks
         ? overlap.filter(function (t) { return !hitToks.has(t); }).length
         : 0;
-      var cover = lineProd.size >= 3 ? overlap.length / lineProd.size : 0;
+      var cover = lineProd.size ? overlap.length / lineProd.size : 0;
       var score = weight + (hitToks ? 2 : 0) + (isCode ? 100 : 0);
       if (isCode || (hitToks && extra >= 1) ||
-          (cover >= 0.8 && overlap.length >= 3)) {
+          (lineProd.size >= 3 && cover >= 0.8 && overlap.length >= 3)) {
         strong.push({ r: r, score: score });
       } else if ((hitToks && overlap.length === 0) ||
-                 overlap.length >= 2 || rare >= 1 ||
-                 (cover >= 0.6 && overlap.length >= 2)) {
+                 (overlap.length >= 2 && cover >= 0.5) ||
+                 (overlap.length >= 1 && cover >= 0.6 && rare >= 1)) {
+        // "Worth a look" needs the overlap to cover a real share of
+        // the line: one shared word in a long line is noise, while
+        // one rare shared word in a short line ("kombucha") is a
+        // genuine lead.
         possible.push({ r: r, score: score });
       }
     });
