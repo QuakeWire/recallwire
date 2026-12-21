@@ -167,6 +167,7 @@ reproduced exactly as the agencies published them; if a feed did not
 publish a figure, this site does not invent one. RecallWire gives no
 medical or legal advice; the remedy text on each page is the agency's own
 wording.</p>
+<p>Sister sites: <a href="https://quakewire.net/">QuakeWire</a> — earthquakes and severe weather alerts, and <a href="https://tornadowire.net/">TornadoWire</a> — tornado warnings now and every recorded US tornado since 1950.</p>
 {ga_note()}<p class="small">Page generated {esc(build_stamp)} UTC. Data refreshes automatically.</p>
 </div></footer>
 <script>if("serviceWorker" in navigator){{window.addEventListener("load",function(){{navigator.serviceWorker.register("{root}sw.js").catch(function(){{}});}});}}</script>
